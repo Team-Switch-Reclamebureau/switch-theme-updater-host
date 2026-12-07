@@ -61,6 +61,11 @@ function sanitize_key( $value ) { return preg_replace( '/[^a-z0-9_-]/', '', strt
 function esc_url_raw( $value ) { return $value; }
 function wp_parse_url( $url ) { return parse_url( $url ); }
 function home_url() { return 'https://host.example'; }
+function admin_url( $path = '' ) { return 'https://host.example/wp-admin/' . $path; }
+function wp_mail( $to, $subject, $message ) {
+	$GLOBALS['sent_mail'][] = compact( 'to', 'subject', 'message' );
+	return true;
+}
 function wp_check_password( $key, $hash ) { return $hash === 'hashed-' . $key; }
 function get_transient( $key ) { return str_starts_with( $key, 'stuh_homepage_check_' ) ? 1 : false; }
 function wp_parse_args( $value, $defaults ) { return array_merge( $defaults, $value ); }
@@ -240,4 +245,16 @@ $before_unauthorized = STUH_Plugin::get_telemetry();
 expect_batch( is_wp_error( $send_report( 'two', 'key-one', [ 'gravity_forms' => [] ] ) ) && $before_unauthorized === STUH_Plugin::get_telemetry(), 'A valid key for a different site cannot overwrite the registered site report' );
 $GLOBALS['options'][ STUH_OPTION_CLIENTS ][1]['enabled'] = false;
 expect_batch( is_wp_error( $send_report( 'two', 'key-two', [ 'gravity_forms' => [] ] ) ) && $before_unauthorized === STUH_Plugin::get_telemetry(), 'Disabled clients cannot overwrite saved form reports' );
+$GLOBALS['options'][ STUH_OPTION_UNVERIFIED ] = [];
+$GLOBALS['options']['admin_email'] = 'admin@host.example';
+$GLOBALS['sent_mail'] = [];
+$_SERVER['REMOTE_ADDR'] = '192.0.2.1';
+STUH_Plugin::record_unverified( new WP_REST_Request(), 'missing_key' );
+expect_batch( count( $GLOBALS['sent_mail'] ) === 1 && $GLOBALS['sent_mail'][0]['to'] === 'admin@host.example', 'New unverified connections notify the host site administrator' );
+STUH_Plugin::record_unverified( new WP_REST_Request(), 'missing_key' );
+expect_batch( count( $GLOBALS['sent_mail'] ) === 1, 'Repeated unverified connections from the same IP do not send another notification' );
+$GLOBALS['options']['admin_email'] = 'updated-admin@host.example';
+$_SERVER['REMOTE_ADDR'] = '192.0.2.2';
+STUH_Plugin::record_unverified( new WP_REST_Request(), 'invalid_key' );
+expect_batch( count( $GLOBALS['sent_mail'] ) === 2 && $GLOBALS['sent_mail'][1]['to'] === 'updated-admin@host.example', 'Unverified notifications use the current host administrator email' );
 echo "Batch host regression checks passed.\n";

@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.9.17
+ * Version: 0.9.18
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -1009,7 +1009,7 @@ class STUH_Plugin {
 			$display    = $site_url ?: $ip;
 			$admin_url  = admin_url( 'admin.php?page=stuh' );
 			wp_mail(
-				'online@teamswitch.nl',
+				get_option( 'admin_email' ),
 				sprintf( '[teamswitch.dev] New unverified access attempt from %s', $display ),
 				sprintf(
 					"A new unverified access attempt was recorded.\n\n" .
