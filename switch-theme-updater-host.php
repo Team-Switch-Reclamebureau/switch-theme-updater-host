@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.9.19
+ * Version: 0.9.20
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -766,20 +766,22 @@ class STUH_Plugin {
 	 */
 	public static function get_clone_job_for_user( string $job_id, int $user_id ) {
 		global $wpdb;
-		$job = $wpdb->get_row(
-			$wpdb->prepare(
-				'SELECT id, client_id, requested_by, status, stage, sanitization_profile, uploads_mode, artifact_sha256, artifact_size, theme_artifact_sha256, theme_artifact_size, theme_stylesheet, parent_theme_artifact_sha256, parent_theme_artifact_size, parent_theme_stylesheet, failure_message, created_at, updated_at, expires_at FROM ' . self::clone_jobs_table() . ' WHERE id = %s',
-				$job_id
-			),
-			ARRAY_A
+		$job_query = $wpdb->prepare(
+			'SELECT id, client_id, requested_by, status, stage, sanitization_profile, uploads_mode, artifact_sha256, artifact_size, theme_artifact_sha256, theme_artifact_size, theme_stylesheet, parent_theme_artifact_sha256, parent_theme_artifact_size, parent_theme_stylesheet, failure_message, created_at, updated_at, expires_at FROM ' . self::clone_jobs_table() . ' WHERE id = %s',
+			$job_id
 		);
+		$job = $wpdb->get_row( $job_query, ARRAY_A );
 
 		if ( ! is_array( $job ) || $user_id !== (int) $job['requested_by'] ) {
 			return false;
 		}
 		if ( 'claimed' === $job['status'] && strtotime( (string) $job['updated_at'] . ' UTC' ) <= time() - ( 10 * MINUTE_IN_SECONDS ) ) {
 			$job['status']          = 'failed';
-			$job['failure_message'] = __( 'The client did not report export progress within 10 minutes. Check the client PHP error log for a timeout, memory limit, or fatal error.', 'stuh' );
+			$job['failure_message'] = sprintf(
+				/* translators: %s: last acknowledged clone stage. */
+				__( 'No client heartbeat was received for 10 minutes. Last known stage: %s. This does not confirm a client crash; the worker may still be running without reporting progress. Check the client and host logs before retrying.', 'stuh' ),
+				(string) $job['stage']
+			);
 			$updated                 = $wpdb->update(
 				self::clone_jobs_table(),
 				[
@@ -787,12 +789,27 @@ class STUH_Plugin {
 					'failure_message' => $job['failure_message'],
 					'updated_at'      => current_time( 'mysql', true ),
 				],
-				[ 'id' => $job_id, 'status' => 'claimed' ],
+				// Compare the observed heartbeat so a concurrent worker cannot be timed out.
+				[ 'id' => $job_id, 'status' => 'claimed', 'updated_at' => $job['updated_at'] ],
 				[ '%s', '%s', '%s' ],
-				[ '%s', '%s' ]
+				[ '%s', '%s', '%s' ]
 			);
 			if ( 1 === $updated ) {
-				self::record_clone_job_event( $job_id, 'host', null, 'failed', [ 'reason' => 'client_progress_timeout' ] );
+				$diagnostic = [
+					'decision'          => 'failed',
+					'reason'            => 'client_progress_timeout',
+					'job_id'            => $job_id,
+					'last_stage'        => (string) $job['stage'],
+					'last_heartbeat_at' => (string) $job['updated_at'],
+					'timeout_seconds'   => 10 * MINUTE_IN_SECONDS,
+				];
+				error_log( '[STUH clone watchdog] ' . wp_json_encode( $diagnostic ) ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+				self::record_clone_job_event( $job_id, 'host', null, 'failed', $diagnostic );
+			}
+			// Return persisted state, not the speculative failure after a lost race or DB error.
+			$job = $wpdb->get_row( $job_query, ARRAY_A );
+			if ( ! is_array( $job ) || $user_id !== (int) $job['requested_by'] ) {
+				return false;
 			}
 		}
 
@@ -2117,6 +2134,15 @@ class STUH_Plugin {
 			[ '%s', '%s' ],
 			[ '%s', '%s', '%s' ]
 		);
+		// wpdb reports changed rows, so a same-second heartbeat can legitimately be a no-op.
+		if ( 0 === $updated ) {
+			$updated = 'claimed' === $wpdb->get_var( $wpdb->prepare(
+				'SELECT status FROM ' . self::clone_jobs_table() . ' WHERE id = %s AND client_id = %s AND status = %s',
+				$job_id,
+				$client['id'],
+				'claimed'
+			) ) ? 1 : 0;
+		}
 		if ( 1 !== $updated ) {
 			return new WP_Error( 'clone_job_unavailable', __( 'The clone job cannot accept progress updates.', 'stuh' ), [ 'status' => 409 ] );
 		}
@@ -2201,15 +2227,29 @@ class STUH_Plugin {
 			return new WP_Error( 'invalid_clone_artifact_part', __( 'The clone artifact chunk is invalid.', 'stuh' ), [ 'status' => 400 ] );
 		}
 		$existing_sha256 = file_exists( $part_path ) ? hash_file( 'sha256', $part_path ) : false;
-		if ( is_string( $existing_sha256 ) && hash_equals( $sha256, $existing_sha256 ) ) {
-			return rest_ensure_response( [ 'part' => $part, 'status' => 'already_uploaded' ] );
-		}
-
-		if ( false === file_put_contents( $part_path, $body, LOCK_EX ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
+		$already_uploaded = is_string( $existing_sha256 ) && hash_equals( $sha256, $existing_sha256 );
+		if ( ! $already_uploaded && false === file_put_contents( $part_path, $body, LOCK_EX ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
 			return new WP_Error( 'clone_artifact_write_failed', __( 'The host could not write the clone artifact chunk.', 'stuh' ), [ 'status' => 500 ] );
 		}
 
-		return rest_ensure_response( [ 'part' => $part, 'status' => 'uploaded' ] );
+		// Accepted chunks (including retries) are heartbeats, but never revive a terminal job.
+		$updated = $wpdb->update(
+			self::clone_jobs_table(),
+			[ 'updated_at' => current_time( 'mysql', true ) ],
+			[ 'id' => $job_id, 'client_id' => $client['id'], 'status' => 'claimed' ],
+			[ '%s' ],
+			[ '%s', '%s', '%s' ]
+		);
+		if ( false === $updated || ( 0 === $updated && 'claimed' !== $wpdb->get_var( $wpdb->prepare(
+			'SELECT status FROM ' . self::clone_jobs_table() . ' WHERE id = %s AND client_id = %s AND status = %s',
+			$job_id,
+			$client['id'],
+			'claimed'
+		) ) ) ) {
+			return new WP_Error( 'clone_job_unavailable', __( 'The clone job is not accepting artifacts.', 'stuh' ), [ 'status' => 409 ] );
+		}
+
+		return rest_ensure_response( [ 'part' => $part, 'status' => $already_uploaded ? 'already_uploaded' : 'uploaded' ] );
 	}
 
 	/**
