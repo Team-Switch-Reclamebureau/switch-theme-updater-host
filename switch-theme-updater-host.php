@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.9.21
+ * Version: 0.9.22
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -2254,6 +2254,19 @@ class STUH_Plugin {
 			[ '%s', '%s', '%s' ]
 		);
 		if ( 1 !== $updated ) {
+			// A retry or competing terminal transition is an acknowledgement only.
+			// Re-read with the same owner boundary; never repeat audit or cleanup.
+			$status = $wpdb->get_var( $wpdb->prepare(
+				'SELECT status FROM ' . self::clone_jobs_table() . ' WHERE id = %s AND client_id = %s',
+				$job_id,
+				$client['id']
+			) );
+			if ( in_array( $status, [ 'failed', 'ready', 'expired', 'cancelled' ], true ) ) {
+				return rest_ensure_response( [ 'job_id' => $job_id, 'status' => $status ] );
+			}
+			if ( false === $updated ) {
+				return new WP_Error( 'clone_job_fail_failed', __( 'The host could not record the clone job failure.', 'stuh' ), [ 'status' => 500 ] );
+			}
 			return new WP_Error( 'clone_job_unavailable', __( 'The clone job cannot be marked as failed.', 'stuh' ), [ 'status' => 409 ] );
 		}
 		self::record_clone_job_event( $job_id, 'client', null, 'failed', [ 'message' => $message ] );

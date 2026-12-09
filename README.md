@@ -884,7 +884,12 @@ previous detailed progress. No database rows or credentials belong in this paylo
 When a client administrator cancels an active clone, the client reports
 `Cancellation requested from client plugin.` through the authenticated failure
 endpoint. The host changes the claimed job to `failed`, records that message,
-and removes its uploaded artifact parts.
+and removes its uploaded artifact parts. Failure delivery is idempotent for the
+same registered client: retries acknowledge an already terminal job without
+changing its status, original failure, timestamps, artifacts, or audit history.
+Unknown jobs or another client's jobs are not acknowledged. Conditional writes
+and authoritative rereads protect terminal states during concurrent completion.
+This supports the client's durable failure-report outbox after a temporary outage.
 
 ## Child-theme clone support
 
