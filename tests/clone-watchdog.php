@@ -11,6 +11,7 @@ class WP_Error {
 class WP_REST_Request implements ArrayAccess {
 	public $params = [], $headers = [], $body = '';
 	public function get_param( $name ) { return $this->params[$name] ?? null; }
+	public function has_param( $name ) { return array_key_exists($name, $this->params); }
 	public function get_header( $name ) { return $this->headers[$name] ?? ''; }
 	public function get_body() { return $this->body; }
 	public function offsetExists( mixed $key ): bool { return isset($this->params[$key]); }

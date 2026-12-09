@@ -871,6 +871,16 @@ field. New and claimed jobs begin at `queued`; clients report
 the authenticated client progress endpoint. This lets clone consumers show the
 current operation while the job status remains `claimed`.
 
+Clients may additionally send an optional `progress` object with nonnegative
+integer counters: `tables_total`, `tables_completed`, `table_rows_scanned`,
+`table_rows_exported`, `rows_scanned`, `rows_exported`, and `export_bytes`.
+`current_table` is a bounded table identifier; `worker_run_id` is a 32-character
+lowercase hexadecimal run identifier; `worker_started_at` is a UTC ISO8601 time.
+The host validates this metadata and stores it in existing progress audit events;
+no schema migration is required. Authorized status responses expose the latest
+stage-matching `progress` object. Stage-only updates remain compatible and clear
+previous detailed progress. No database rows or credentials belong in this payload.
+
 When a client administrator cancels an active clone, the client reports
 `Cancellation requested from client plugin.` through the authenticated failure
 endpoint. The host changes the claimed job to `failed`, records that message,

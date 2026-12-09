@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.9.20
+ * Version: 0.9.21
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -810,6 +810,23 @@ class STUH_Plugin {
 			$job = $wpdb->get_row( $job_query, ARRAY_A );
 			if ( ! is_array( $job ) || $user_id !== (int) $job['requested_by'] ) {
 				return false;
+			}
+		}
+
+		// Ownership is established above. Read only the newest progress snapshot for this job;
+		// stage-only clients deliberately clear older metadata rather than resurrecting it.
+		$event_data = $wpdb->get_var( $wpdb->prepare(
+			'SELECT event_data FROM ' . self::clone_events_table() . ' WHERE job_id = %s AND event = %s ORDER BY id DESC LIMIT 1',
+			$job_id,
+			'progress'
+		) );
+		if ( is_string( $event_data ) && strlen( $event_data ) <= 4096 ) {
+			$event = json_decode( $event_data, true, 4 );
+			if ( is_array( $event ) && ( $event['stage'] ?? null ) === $job['stage'] && isset( $event['progress'] ) ) {
+				$progress = self::normalize_clone_progress( $event['progress'] );
+				if ( ! is_wp_error( $progress ) && $progress ) {
+					$job['progress'] = $progress;
+				}
 			}
 		}
 
@@ -2010,6 +2027,14 @@ class STUH_Plugin {
 	 * @return array<string, mixed>|\WP_Error
 	 */
 	private function clone_client_from_request( WP_REST_Request $req ) {
+		// Authentication records client activity/telemetry. Reject malformed optional
+		// progress first, including when REST invokes the permission callback.
+		if ( $req->has_param( 'progress' ) ) {
+			$progress = self::normalize_clone_progress( $req->get_param( 'progress' ) );
+			if ( is_wp_error( $progress ) ) {
+				return $progress;
+			}
+		}
 		$key = $req->get_header( 'X-STU-Key' );
 		if ( '' === $key ) {
 			return new WP_Error( 'missing_key', __( 'A client API key is required.', 'stuh' ), [ 'status' => 401 ] );
@@ -2101,6 +2126,52 @@ class STUH_Plugin {
 		] );
 	}
 
+	/**
+	 * Validate the bounded progress map without coercion. Unknown keys are rejected.
+	 * Quantities fit both the local PHP integer and JavaScript's exact integer range.
+	 * Only table identifiers and worker identity are accepted, never row contents.
+	 *
+	 * @return array<string, int|string>|WP_Error
+	 */
+	private static function normalize_clone_progress( $progress ) {
+		$invalid = new WP_Error( 'invalid_clone_job_progress', __( 'The clone job progress is invalid.', 'stuh' ), [ 'status' => 400 ] );
+		if ( ! is_array( $progress ) || count( $progress ) > 10 ) {
+			return $invalid;
+		}
+		$quantities = [ 'tables_total', 'tables_completed', 'table_rows_scanned', 'table_rows_exported', 'rows_scanned', 'rows_exported', 'export_bytes' ];
+		$normalized = [];
+		foreach ( $progress as $key => $value ) {
+			if ( in_array( $key, $quantities, true ) ) {
+				if ( ! is_int( $value ) || $value < 0 || $value > min( PHP_INT_MAX, 9007199254740991 ) ) {
+					return $invalid;
+				}
+			} elseif ( 'current_table' === $key ) {
+				if ( ! is_string( $value ) || ! preg_match( '/\A[a-zA-Z0-9_$]{1,191}\z/', $value ) ) {
+					return $invalid;
+				}
+			} elseif ( 'worker_run_id' === $key ) {
+				if ( ! is_string( $value ) || ! preg_match( '/\A[a-f0-9]{32}\z/', $value ) ) {
+					return $invalid;
+				}
+			} elseif ( 'worker_started_at' === $key ) {
+				if ( ! is_string( $value ) || ! preg_match( '/\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\z/', $value ) ) {
+					return $invalid;
+				}
+				$date = DateTimeImmutable::createFromFormat( '!Y-m-d\TH:i:s\Z', $value, new DateTimeZone( 'UTC' ) );
+				if ( ! $date || $date->format( 'Y-m-d\TH:i:s\Z' ) !== $value ) {
+					return $invalid;
+				}
+			} else {
+				return $invalid;
+			}
+			$normalized[ $key ] = $value;
+		}
+		if ( isset( $normalized['tables_total'], $normalized['tables_completed'] ) && $normalized['tables_completed'] > $normalized['tables_total'] ) {
+			return $invalid;
+		}
+		return $normalized;
+	}
+
 	public function rest_report_clone_job_progress( WP_REST_Request $req ) {
 		$client = $this->clone_client_from_request( $req );
 		if ( is_wp_error( $client ) ) {
@@ -2121,6 +2192,15 @@ class STUH_Plugin {
 		];
 		if ( ! in_array( $stage, $stages, true ) ) {
 			return new WP_Error( 'invalid_clone_job_stage', __( 'The clone job stage is invalid.', 'stuh' ), [ 'status' => 400 ] );
+		}
+
+		$event_data = [ 'stage' => $stage ];
+		if ( $req->has_param( 'progress' ) ) {
+			$progress = self::normalize_clone_progress( $req->get_param( 'progress' ) );
+			if ( is_wp_error( $progress ) ) {
+				return $progress;
+			}
+			$event_data['progress'] = $progress;
 		}
 
 		global $wpdb;
@@ -2147,7 +2227,7 @@ class STUH_Plugin {
 			return new WP_Error( 'clone_job_unavailable', __( 'The clone job cannot accept progress updates.', 'stuh' ), [ 'status' => 409 ] );
 		}
 
-		self::record_clone_job_event( $job_id, 'client', null, 'progress', [ 'stage' => $stage ] );
+		self::record_clone_job_event( $job_id, 'client', null, 'progress', $event_data );
 		return rest_ensure_response( [ 'job_id' => $job_id, 'status' => 'claimed', 'stage' => $stage ] );
 	}
 
