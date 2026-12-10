@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.9.22
+ * Version: 0.9.23
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -624,6 +624,47 @@ class STUH_Plugin {
 		return trailingslashit( self::clone_artifact_directory() ) . $job_id . $suffix . $part . '.part';
 	}
 
+	/**
+	 * Native filesystem advisory lock, not a distributed lock. All host artifact
+	 * mutation/read paths must use the same filesystem with working flock semantics.
+	 * Acquire once, then re-read state; call only unlocked cleanup helpers inside.
+	 * Lock files are persistent: unlinking one can split live holders across inodes.
+	 *
+	 * @return resource|\WP_Error
+	 */
+	private static function lock_clone_artifacts( string $job_id ) {
+		if ( ! preg_match( '/^stuh_clone_[a-f0-9]{32}$/', $job_id ) ) {
+			return new WP_Error( 'clone_job_unavailable', __( 'The clone job is unavailable.', 'stuh' ), [ 'status' => 409 ] );
+		}
+		$directory = self::clone_artifact_directory();
+		$lock = '' !== $directory ? @fopen( trailingslashit( $directory ) . $job_id . '.lock', 'c' ) : false;
+		if ( false === $lock ) {
+			return new WP_Error( 'clone_artifact_lock_unavailable', __( 'The host artifact lock is unavailable.', 'stuh' ), [ 'status' => 503 ] );
+		}
+		@chmod( trailingslashit( $directory ) . $job_id . '.lock', 0600 );
+		if ( ! flock( $lock, LOCK_EX | LOCK_NB ) ) {
+			fclose( $lock );
+			return new WP_Error( 'clone_artifact_busy', __( 'The clone artifacts are busy; retry the request.', 'stuh' ), [ 'status' => 409 ] );
+		}
+		return $lock;
+	}
+
+	private static function unlock_clone_artifacts( $lock ): void {
+		flock( $lock, LOCK_UN );
+		fclose( $lock );
+	}
+
+	/** Refuse tempnam's system-temp fallback before writing sensitive content. */
+	private static function private_clone_artifact_temp( string $directory, string $prefix ) {
+		$path = '' !== $directory ? @tempnam( $directory, $prefix ) : false;
+		if ( false !== $path && ( realpath( dirname( $path ) ) !== realpath( $directory ) || ! chmod( $path, 0600 ) ) ) {
+			@unlink( $path );
+			return false;
+		}
+		return $path;
+	}
+
+	/** Caller must hold the job artifact lock; never reacquire recursively. */
 	private static function delete_clone_artifact_parts( string $job_id ): void {
 		if ( ! preg_match( '/^stuh_clone_[a-f0-9]{32}$/', $job_id ) ) {
 			return;
@@ -1938,6 +1979,9 @@ class STUH_Plugin {
 
 	public function rest_download_clone_artifact( WP_REST_Request $req ): void {
 		$job_id = (string) $req['job_id'];
+		$lock = self::lock_clone_artifacts( $job_id );
+		if ( is_wp_error( $lock ) ) { wp_send_json_error( [ 'message' => __( 'The clone artifacts are busy or unavailable; retry the request.', 'stuh' ) ], 409 ); return; }
+		try {
 		$job    = self::get_clone_job_for_user( $job_id, get_current_user_id() );
 		$expired = ! empty( $job['expires_at'] ) && strtotime( (string) $job['expires_at'] . ' UTC' ) <= time();
 		$path    = self::clone_artifact_path( $job_id );
@@ -1950,11 +1994,15 @@ class STUH_Plugin {
 		header( 'Content-Length: ' . filesize( $path ) );
 		header( 'Cache-Control: no-store' );
 		readfile( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_read_readfile
+		} finally { self::unlock_clone_artifacts( $lock ); }
 		exit;
 	}
 
 	public function rest_download_clone_theme_artifact( WP_REST_Request $req ): void {
 		$job_id  = (string) $req['job_id'];
+		$lock = self::lock_clone_artifacts( $job_id );
+		if ( is_wp_error( $lock ) ) { wp_send_json_error( [ 'message' => __( 'The clone artifacts are busy or unavailable; retry the request.', 'stuh' ) ], 409 ); return; }
+		try {
 		$job     = self::get_clone_job_for_user( $job_id, get_current_user_id() );
 		$expired = ! empty( $job['expires_at'] ) && strtotime( (string) $job['expires_at'] . ' UTC' ) <= time();
 		$path    = self::clone_theme_artifact_path( $job_id );
@@ -1967,11 +2015,15 @@ class STUH_Plugin {
 		header( 'Content-Length: ' . filesize( $path ) );
 		header( 'Cache-Control: no-store' );
 		readfile( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_read_readfile
+		} finally { self::unlock_clone_artifacts( $lock ); }
 		exit;
 	}
 
 	public function rest_download_clone_parent_theme_artifact( WP_REST_Request $req ): void {
 		$job_id  = (string) $req['job_id'];
+		$lock = self::lock_clone_artifacts( $job_id );
+		if ( is_wp_error( $lock ) ) { wp_send_json_error( [ 'message' => __( 'The clone artifacts are busy or unavailable; retry the request.', 'stuh' ) ], 409 ); return; }
+		try {
 		$job     = self::get_clone_job_for_user( $job_id, get_current_user_id() );
 		$expired = ! empty( $job['expires_at'] ) && strtotime( (string) $job['expires_at'] . ' UTC' ) <= time();
 		$path    = self::clone_parent_theme_artifact_path( $job_id );
@@ -1984,6 +2036,7 @@ class STUH_Plugin {
 		header( 'Content-Length: ' . filesize( $path ) );
 		header( 'Cache-Control: no-store' );
 		readfile( $path ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_read_readfile
+		} finally { self::unlock_clone_artifacts( $lock ); }
 		exit;
 	}
 
@@ -2004,18 +2057,25 @@ class STUH_Plugin {
 		);
 		foreach ( $expired_jobs as $job_id ) {
 			$job_id = (string) $job_id;
-			@unlink( self::clone_artifact_path( $job_id ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			@unlink( self::clone_theme_artifact_path( $job_id ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			@unlink( self::clone_parent_theme_artifact_path( $job_id ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-			self::delete_clone_artifact_parts( $job_id );
-			$wpdb->update(
+			$lock = self::lock_clone_artifacts( $job_id );
+			if ( is_wp_error( $lock ) ) { continue; }
+			try {
+			$job = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . self::clone_jobs_table() . ' WHERE id = %s', $job_id ), ARRAY_A );
+			if ( ! $job || 'ready' !== $job['status'] || empty( $job['expires_at'] ) || strtotime( $job['expires_at'] . ' UTC' ) > time() ) { continue; }
+			$updated = $wpdb->update(
 				self::clone_jobs_table(),
 				[ 'status' => 'expired', 'updated_at' => current_time( 'mysql', true ) ],
-				[ 'id' => $job_id, 'status' => 'ready' ],
+				[ 'id' => $job_id, 'status' => 'ready', 'expires_at' => $job['expires_at'] ],
 				[ '%s', '%s' ],
-				[ '%s', '%s' ]
+				[ '%s', '%s', '%s' ]
 			);
+			if ( 1 !== $updated ) { continue; }
+			@unlink( self::clone_artifact_path( $job_id ) );
+			@unlink( self::clone_theme_artifact_path( $job_id ) );
+			@unlink( self::clone_parent_theme_artifact_path( $job_id ) );
+			self::delete_clone_artifact_parts( $job_id );
 			self::record_clone_job_event( $job_id, 'host', null, 'expired' );
+			} finally { self::unlock_clone_artifacts( $lock ); }
 		}
 	}
 
@@ -2241,6 +2301,9 @@ class STUH_Plugin {
 		if ( '' === $message ) {
 			return new WP_Error( 'invalid_clone_failure', __( 'The clone failure message is required.', 'stuh' ), [ 'status' => 400 ] );
 		}
+		$lock = self::lock_clone_artifacts( $job_id );
+		if ( is_wp_error( $lock ) ) { return $lock; }
+		try {
 		global $wpdb;
 		$updated = $wpdb->update(
 			self::clone_jobs_table(),
@@ -2272,6 +2335,7 @@ class STUH_Plugin {
 		self::record_clone_job_event( $job_id, 'client', null, 'failed', [ 'message' => $message ] );
 		self::delete_clone_artifact_parts( $job_id );
 		return rest_ensure_response( [ 'job_id' => $job_id, 'status' => 'failed' ] );
+		} finally { self::unlock_clone_artifacts( $lock ); }
 	}
 
 	public function rest_upload_clone_artifact_part( WP_REST_Request $req ) {
@@ -2300,6 +2364,9 @@ class STUH_Plugin {
 			return new WP_Error( 'invalid_clone_artifact_part', __( 'The clone artifact chunk is invalid.', 'stuh' ), [ 'status' => 400 ] );
 		}
 
+		$lock = self::lock_clone_artifacts( $job_id );
+		if ( is_wp_error( $lock ) ) { return $lock; }
+		try {
 		global $wpdb;
 		$status = $wpdb->get_var( $wpdb->prepare(
 			'SELECT status FROM ' . self::clone_jobs_table() . ' WHERE id = %s AND client_id = %s',
@@ -2321,8 +2388,22 @@ class STUH_Plugin {
 		}
 		$existing_sha256 = file_exists( $part_path ) ? hash_file( 'sha256', $part_path ) : false;
 		$already_uploaded = is_string( $existing_sha256 ) && hash_equals( $sha256, $existing_sha256 );
-		if ( ! $already_uploaded && false === file_put_contents( $part_path, $body, LOCK_EX ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions
-			return new WP_Error( 'clone_artifact_write_failed', __( 'The host could not write the clone artifact chunk.', 'stuh' ), [ 'status' => 500 ] );
+		if ( file_exists( $part_path ) && ! $already_uploaded ) {
+			return new WP_Error( 'clone_artifact_part_conflict', __( 'The clone artifact chunk already has different contents.', 'stuh' ), [ 'status' => 409 ] );
+		}
+		if ( ! $already_uploaded ) {
+			// tempnam creates mode 0600 before any sensitive bytes are written.
+			$temporary_part = self::private_clone_artifact_temp( $directory, $job_id . '.upload-' );
+			if ( false === $temporary_part ) {
+				return new WP_Error( 'clone_artifact_write_failed', __( 'The host could not write the clone artifact chunk.', 'stuh' ), [ 'status' => 500 ] );
+			}
+			try {
+				if ( strlen( $body ) !== file_put_contents( $temporary_part, $body ) || ! rename( $temporary_part, $part_path ) ) {
+					return new WP_Error( 'clone_artifact_write_failed', __( 'The host could not write the clone artifact chunk.', 'stuh' ), [ 'status' => 500 ] );
+				}
+			} finally {
+				if ( file_exists( $temporary_part ) ) { @unlink( $temporary_part ); }
+			}
 		}
 
 		// Accepted chunks (including retries) are heartbeats, but never revive a terminal job.
@@ -2343,15 +2424,53 @@ class STUH_Plugin {
 		}
 
 		return rest_ensure_response( [ 'part' => $part, 'status' => $already_uploaded ? 'already_uploaded' : 'uploaded' ] );
+		} finally { self::unlock_clone_artifacts( $lock ); }
+	}
+
+	/** Single gzip member only: zlib verifies DEFLATE, CRC32 and ISIZE.
+	 * Small compressed reads bound transient inflated output (never retained).
+	 */
+	private static function validate_clone_database_gzip( string $path ): bool {
+		if ( ! function_exists( 'inflate_init' ) || ! function_exists( 'inflate_get_read_len' ) ) {
+			return false;
+		}
+		$stream = fopen( $path, 'rb' );
+		$inflate = inflate_init( ZLIB_ENCODING_GZIP );
+		if ( false === $stream || false === $inflate ) {
+			if ( is_resource( $stream ) ) { fclose( $stream ); }
+			return false;
+		}
+		try {
+			$size = fstat( $stream )['size'];
+			while ( ! feof( $stream ) ) {
+				$chunk = fread( $stream, 1024 );
+				if ( false === $chunk || '' === $chunk ) { break; }
+				$output = @inflate_add( $inflate, $chunk, ZLIB_SYNC_FLUSH );
+				if ( false === $output ) { return false; }
+				unset( $output );
+				$status = inflate_get_status( $inflate );
+				if ( ZLIB_STREAM_END === $status ) {
+					return inflate_get_read_len( $inflate ) === $size;
+				}
+				if ( ZLIB_OK !== $status ) { return false; }
+			}
+			return false;
+		} finally {
+			fclose( $stream );
+		}
 	}
 
 	/**
-	 * @return array{sha256: string, size: int}|\WP_Error
+	 * Assemble only into a request-owned private temporary file. Caller owns its
+	 * cleanup/publication; this helper never opens or deletes canonical artifacts.
+	 * @return array{sha256: string, size: int, path: string}|\WP_Error
 	 */
 	private function reassemble_clone_artifact( string $job_id, string $artifact, int $parts, string $sha256 ) {
-		$artifact_path = self::clone_artifact_path_for( $job_id, $artifact );
-		$target        = fopen( $artifact_path, 'wb' ); // phpcs:ignore WordPress.WP.AlternativeFunctions
+		$directory = self::clone_artifact_directory();
+		$artifact_path = self::private_clone_artifact_temp( $directory, $job_id . '.assembling-' );
+		$target = false !== $artifact_path ? fopen( $artifact_path, 'wb' ) : false;
 		if ( false === $target ) {
+			if ( false !== $artifact_path ) { @unlink( $artifact_path ); }
 			return new WP_Error( 'clone_artifact_write_failed', __( 'The host could not create the clone artifact.', 'stuh' ), [ 'status' => 500 ] );
 		}
 
@@ -2376,9 +2495,15 @@ class STUH_Plugin {
 			return new WP_Error( 'clone_artifact_checksum_failed', __( 'The clone artifact checksum does not match.', 'stuh' ), [ 'status' => 422 ] );
 		}
 
+		if ( 'database' === $artifact && ! self::validate_clone_database_gzip( $artifact_path ) ) {
+			@unlink( $artifact_path );
+			return new WP_Error( 'clone_artifact_gzip_invalid', __( 'The database artifact is not a complete single-member gzip stream.', 'stuh' ), [ 'status' => 422 ] );
+		}
+
 		return [
 			'sha256' => $actual_sha256,
 			'size'   => (int) filesize( $artifact_path ),
+			'path'   => $artifact_path,
 		];
 	}
 
@@ -2390,6 +2515,7 @@ class STUH_Plugin {
 
 		$job_id = (string) $req['job_id'];
 		$params = $req->get_json_params();
+		$temporary_paths = [];
 		$parts  = absint( $params['parts'] ?? 0 );
 		$sha256 = is_string( $params['sha256'] ?? null ) ? $params['sha256'] : '';
 		$theme  = $params['theme'] ?? null;
@@ -2420,6 +2546,9 @@ class STUH_Plugin {
 			}
 		}
 
+		$lock = self::lock_clone_artifacts( $job_id );
+		if ( is_wp_error( $lock ) ) { return $lock; }
+		try {
 		global $wpdb;
 		$status = $wpdb->get_var( $wpdb->prepare(
 			'SELECT status FROM ' . self::clone_jobs_table() . ' WHERE id = %s AND client_id = %s',
@@ -2434,21 +2563,45 @@ class STUH_Plugin {
 		if ( is_wp_error( $database_artifact ) ) {
 			return $database_artifact;
 		}
+		$temporary_paths['database'] = $database_artifact['path'];
 		$theme_artifact = null;
 		if ( $theme_parts > 0 ) {
 			$theme_artifact = $this->reassemble_clone_artifact( $job_id, 'theme', $theme_parts, $theme_sha256 );
 			if ( is_wp_error( $theme_artifact ) ) {
-				@unlink( self::clone_artifact_path( $job_id ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 				return $theme_artifact;
 			}
+			$temporary_paths['theme'] = $theme_artifact['path'];
 		}
 		$parent_theme_artifact = null;
 		if ( $parent_theme_parts > 0 ) {
 			$parent_theme_artifact = $this->reassemble_clone_artifact( $job_id, 'parent-theme', $parent_theme_parts, $parent_theme_sha256 );
 			if ( is_wp_error( $parent_theme_artifact ) ) {
-				@unlink( self::clone_artifact_path( $job_id ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
-				@unlink( self::clone_theme_artifact_path( $job_id ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
 				return $parent_theme_artifact;
+			}
+			$temporary_paths['parent-theme'] = $parent_theme_artifact['path'];
+		}
+
+		// A watchdog/other terminal transition need not hold this filesystem lock.
+		// Recheck after validation, and still retain the conditional ready write.
+		if ( 'claimed' !== $wpdb->get_var( $wpdb->prepare(
+			'SELECT status FROM ' . self::clone_jobs_table() . ' WHERE id = %s AND client_id = %s', $job_id, $client['id']
+		) ) ) {
+			return new WP_Error( 'clone_job_unavailable', __( 'The clone job is not awaiting an artifact.', 'stuh' ), [ 'status' => 409 ] );
+		}
+		foreach ( $temporary_paths as $artifact => $temporary_path ) {
+			if ( file_exists( self::clone_artifact_path_for( $job_id, $artifact ) ) ) {
+				// A prior publication may have survived a failed DB write. Reuse
+				// identical bytes only, without replacing/truncating that inode.
+				$published_hash = hash_file( 'sha256', self::clone_artifact_path_for( $job_id, $artifact ) );
+				if ( ! is_string( $published_hash ) || ! hash_equals( hash_file( 'sha256', $temporary_path ), $published_hash ) ) {
+					return new WP_Error( 'clone_artifact_publication_conflict', __( 'A different clone artifact has already been published.', 'stuh' ), [ 'status' => 409 ] );
+				}
+			}
+		}
+		foreach ( $temporary_paths as $artifact => $temporary_path ) {
+			if ( file_exists( self::clone_artifact_path_for( $job_id, $artifact ) ) ) { continue; }
+			if ( ! rename( $temporary_path, self::clone_artifact_path_for( $job_id, $artifact ) ) ) {
+				return new WP_Error( 'clone_artifact_publish_failed', __( 'The host could not publish the clone artifact.', 'stuh' ), [ 'status' => 500 ] );
 			}
 		}
 
@@ -2495,6 +2648,11 @@ class STUH_Plugin {
 		}
 		self::delete_clone_artifact_parts( $job_id );
 		return rest_ensure_response( [ 'job_id' => $job_id, 'status' => 'ready' ] );
+		} finally {
+			// Only request-owned temporary names; never delete a published winner.
+			foreach ( $temporary_paths as $temporary_path ) { if ( file_exists( $temporary_path ) ) { @unlink( $temporary_path ); } }
+			self::unlock_clone_artifacts( $lock );
+		}
 	}
 
 	// --------------------------------------------------------

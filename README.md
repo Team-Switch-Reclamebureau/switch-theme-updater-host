@@ -891,6 +891,21 @@ Unknown jobs or another client's jobs are not acknowledged. Conditional writes
 and authoritative rereads protect terminal states during concurrent completion.
 This supports the client's durable failure-report outbox after a temporary outage.
 
+## Clone artifact integrity
+
+A matching SHA-256 proves byte identity, not a valid gzip database. Completion
+validates the compressed database stream, including DEFLATE, footer/CRC, stream
+end and absence of trailing data, before publishing a job as `ready`.
+
+Artifact part writes and completion use per-job filesystem coordination and
+state rechecks. Identical part retries are accepted, but conflicting replacements
+are rejected rather than overwriting an existing part. Assembly uses uniquely
+owned temporary files and atomic publication so a competing/failed completion
+cannot truncate a winner's artifact. Downloads and cleanup cooperate with the
+same locks. Locks depend on a shared lock filesystem; no cross-volume distributed
+fencing protocol is implied. Old already-ready corrupt jobs are not repaired by
+an update; request a new export after updating the client/host.
+
 ## Child-theme clone support
 
 Clone-job status returns a `package_inventory` containing the active theme and,
