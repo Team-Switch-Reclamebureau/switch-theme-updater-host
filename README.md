@@ -862,6 +862,20 @@ Run the standalone regression checks with `php tests/ssl-column.php`. They cover
 issuer detection, expiry sorting, caching, and certificate capture against a
 temporary local TLS server.
 
+## Client authentication throughput
+
+Successful API-key lookups retain a signed, five-minute lookup hint. Its HMAC
+binds the supplied credential, normalized site URL and the entire ordered
+registry's authentication fields. A warm lookup still verifies the current
+winning password hash and URL; it does not cache credentials or an authorization
+grant. Key rotation, disabling/deletion, URL changes and registry reordering
+invalidate hints immediately. Activity timestamps do not invalidate them.
+Cold/expired lookups and invalid keys keep the original ordered hash scan,
+including the first matching hash's wrong-URL denial. Permission callbacks and
+handlers each still authenticate; no request object can bypass progress validation
+through memoized authentication. Run `php tests/auth-cache.php` for lookup-budget,
+revocation, duplicate-record, cache-tampering and REST mutation regressions.
+
 ## Clone job progress
 
 The authenticated `GET /clones/{job_id}` status response includes a `stage`

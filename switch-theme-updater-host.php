@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.9.23
+ * Version: 0.9.24
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -1187,17 +1187,43 @@ class STUH_Plugin {
 			return false;
 		}
 
-		$clients = self::get_clients();
+		$clients = array_values( self::get_clients() );
 		$matched = false;
 
 		// Normalise the incoming URL for comparison (lowercase, no trailing slash).
 		$norm_url = strtolower( rtrim( $site_url, '/' ) );
 
-		foreach ( $clients as $client ) {
+		// Cache only a signed lookup hint, never a credential or authorization grant.
+		// The ordered auth snapshot invalidates hints on rotation, disable, URL or
+		// ordering changes, but not on activity/telemetry writes. In particular we
+		// must not URL-prefilter the cold scan: the FIRST matching hash can deny.
+		$cache_key = '';
+		$cache_verified = false;
+		$scan = $clients;
+		if ( function_exists( 'wp_salt' ) && function_exists( 'get_transient' ) && function_exists( 'set_transient' ) ) {
+			$snapshot = array_map( static fn( $client ) => [
+				$client['id'] ?? null, $client['enabled'] ?? true, $client['api_key_hash'] ?? null,
+				$client['site_urls'] ?? null, $client['site_url'] ?? null,
+			], $clients );
+			$salt = wp_salt( 'auth' );
+			$cache_key = 'stuh_auth_' . hash_hmac( 'sha256', serialize( [ $raw_key, $norm_url, $snapshot ] ), $salt );
+			$hint = get_transient( $cache_key );
+			if ( is_array( $hint ) && isset( $hint['index'], $hint['mac'] ) && is_int( $hint['index'] ) && is_string( $hint['mac'] )
+				&& hash_equals( hash_hmac( 'sha256', $cache_key . ':' . $hint['index'], $salt ), $hint['mac'] ) ) {
+				$index = $hint['index'];
+				if ( isset( $clients[ $index ] ) && ( $clients[ $index ]['enabled'] ?? true )
+					&& wp_check_password( $raw_key, $clients[ $index ]['api_key_hash'] ) ) {
+					$scan = [ $index => $clients[ $index ] ];
+					$cache_verified = true;
+				}
+			}
+		}
+
+		foreach ( $scan as $index => $client ) {
 			if ( ! ( $client['enabled'] ?? true ) ) {
 				continue;
 			}
-			if ( ! wp_check_password( $raw_key, $client['api_key_hash'] ) ) {
+			if ( ! $cache_verified && ! wp_check_password( $raw_key, $client['api_key_hash'] ) ) {
 				continue;
 			}
 			// Key matches — now verify the site URL against all stored URLs.
@@ -1217,6 +1243,9 @@ class STUH_Plugin {
 			return false;
 		}
 
+		if ( '' !== $cache_key && ! $cache_verified ) {
+			set_transient( $cache_key, [ 'index' => $index, 'mac' => hash_hmac( 'sha256', $cache_key . ':' . $index, $salt ) ], 300 );
+		}
 		self::record_client_activity( (string) $matched['id'] );
 
 		return $matched;
