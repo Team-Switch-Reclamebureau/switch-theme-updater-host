@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.9.24
+ * Version: 0.9.25
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -2481,7 +2481,10 @@ class STUH_Plugin {
 				if ( ZLIB_STREAM_END === $status ) {
 					return inflate_get_read_len( $inflate ) === $size;
 				}
-				if ( ZLIB_OK !== $status ) { return false; }
+				// PHP can return decoded bytes with ZLIB_BUF_ERROR at an output
+				// buffer boundary. It is not corruption: continue until the same
+				// strict STREAM_END/consumed-size check authenticates the footer.
+				if ( ZLIB_OK !== $status && ZLIB_BUF_ERROR !== $status ) { return false; }
 			}
 			return false;
 		} finally {

@@ -911,6 +911,15 @@ A matching SHA-256 proves byte identity, not a valid gzip database. Completion
 validates the compressed database stream, including DEFLATE, footer/CRC, stream
 end and absence of trailing data, before publishing a job as `ready`.
 
+A successful intermediate `inflate_add` can return decoded bytes while PHP reports
+`ZLIB_BUF_ERROR` at an output-buffer boundary. The validator continues in that
+case; it still rejects decoder failures, EOF without `ZLIB_STREAM_END`, bad CRC or
+ISIZE, trailing bytes and additional members. It never treats `ZLIB_BUF_ERROR`
+alone as completion. Run `php tests/clone-gzip-buffer.php` for the native-writer
+upload/completion regression and malformed derivatives. This is a host-only
+validation correction; it does not change the client export format or bypass
+integrity checks.
+
 Artifact part writes and completion use per-job filesystem coordination and
 state rechecks. Identical part retries are accepted, but conflicting replacements
 are rejected rather than overwriting an existing part. Assembly uses uniquely
