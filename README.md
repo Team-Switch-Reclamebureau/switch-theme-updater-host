@@ -63,6 +63,48 @@ client reports a login URL.
 
 Run the standalone view regression checks with `php tests/client-details.php`.
 
+## Client plugin inventory
+
+Administrators can open **Updater Host → Plugins** to see all plugins in the
+latest reported client inventories, sorted by how many sites have them installed
+by default. Click any column heading to sort by it and click again to reverse the order.
+Click a plugin to see its file path, the sites where it is installed, its version
+and activation status on each site, and links to the sites' **Plugins & Themes** tabs.
+**Not Installed** only counts sites that reported a plugin inventory; sites
+without one are shown as missing from the reporting coverage above the table.
+
+Set **Plugin policy** on a plugin's details page. The inventory shows one
+policy per plugin across all client sites:
+
+- **Needs Review** (default): No decision has been made.
+- **Required**: Expected on applicable client sites.
+- **Recommended**: Preferred for applicable client sites, but not required.
+- **Approved**: Reviewed and allowed, but optional.
+- **Phase Out**: Still tolerated on existing sites; avoid new installs and plan a replacement.
+- **Not Allowed**: Should not be used on client sites.
+
+The **Policy** column sorts in this order: Required, Recommended, Approved,
+Needs Review, Phase Out, Not Allowed. Click it again to reverse the order.
+
+These are labels, not automatic enforcement. A classified plugin remains in the
+inventory even if no sites report it installed. Resetting it to **Needs Review**
+clears the saved policy.
+
+On a plugin's details page, select one or more sites and choose **Activate**,
+**Deactivate**, or **Uninstall** under **Bulk actions**. Uninstall only works
+after deactivation and can permanently delete plugin data. Use **Install Plugin**
+on the inventory page to install without activating, from WordPress.org by slug
+or from a released entry in the host catalogue. Each site reports its own result.
+
+Plugin details and the install screen show each site's reported Switch Theme
+Updater version and why actions are unavailable. Sites below **2.12.0** or
+without a reported version cannot be selected. After updating, refresh the
+site's diagnostics so the host sees the new version.
+
+No client setting is needed. The host requires an enabled client with a stored
+API key and a directly reachable HTTPS URL. Multisite and the Switch Updater
+plugins themselves cannot be managed through these actions.
+
 ## Gripp / FMP
 
 FMP is available to administrators and editors (the `edit_others_posts`

@@ -9,11 +9,20 @@ define( 'MINUTE_IN_SECONDS', 60 );
 define( 'STUH_CLONE_ARTIFACT_DIR', sys_get_temp_dir() );
 
 class ViewRedirect extends RuntimeException {}
+class ViewAjaxResponse extends RuntimeException {
+	public function __construct( public bool $success, public array $data, public int $status ) {}
+}
 class WP_Error {
 	public function __construct( private string $code, private string $message, private $data = null ) {}
 	public function get_error_code() { return $this->code; }
 	public function get_error_message() { return $this->message; }
 }
+class WP_REST_Response {
+	public function __construct( private array $data ) {}
+	public function get_data(): array { return $this->data; }
+	public function header( $name, $value ): void {}
+}
+function rest_ensure_response( $data ) { return new WP_REST_Response( $data ); }
 function __( $text, $domain = '' ) { return $text; }
 function _n( $single, $plural, $count, $domain = '' ) { return 1 === $count ? $single : $plural; }
 function esc_html( $value ) { return htmlspecialchars( (string) $value, ENT_QUOTES, 'UTF-8' ); }
@@ -32,6 +41,7 @@ function add_filter( ...$args ) {}
 function register_activation_hook( ...$args ) {}
 function plugin_basename( $file ) { return basename( $file ); }
 function plugin_dir_path( $file ) { return dirname( $file ) . '/'; }
+function plugin_dir_url( $file ) { return 'https://host.example/wp-content/plugins/switch-theme-updater-host/'; }
 function current_user_can( $capability ) { return $GLOBALS['authorized'] ?? true; }
 function is_wp_error( $value ) { return $value instanceof WP_Error; }
 function wp_die( $message ) { throw new RuntimeException( $message ); }
@@ -80,12 +90,27 @@ function check_admin_referer( $action ) {
 	}
 }
 function wp_safe_redirect( $url ) { throw new ViewRedirect( $url ); }
+function check_ajax_referer( $action ) {
+	if ( 'stuh_manage_client_plugin' !== $action || 'test-nonce' !== ( $_POST['_ajax_nonce'] ?? '' ) ) {
+		wp_send_json_error( [ 'message' => 'Invalid nonce' ], 403 );
+	}
+}
+function wp_send_json_error( $data, $status ) { throw new ViewAjaxResponse( false, $data, $status ); }
+function wp_send_json_success( $data ) { throw new ViewAjaxResponse( true, $data, 200 ); }
+function trailingslashit( $url ) { return rtrim( $url, '/' ) . '/'; }
+function wp_safe_remote_post( $url, $args ) {
+	$GLOBALS['plugin_requests'][] = [ $url, $args ];
+	return $GLOBALS['plugin_response'];
+}
+function wp_remote_retrieve_response_code( $response ) { return $response['status']; }
+function wp_remote_retrieve_body( $response ) { return json_encode( $response['body'] ); }
 function date_i18n( $format, $time ) { return gmdate( $format, $time ); }
 function wp_date( $format, $time, $zone = null ) { return gmdate( $format, $time ); }
 function wp_timezone() { return new DateTimeZone( 'UTC' ); }
 function human_time_diff( $from, $to ) { return '1 hour'; }
 function selected( $selected, $value ) { if ( $selected === $value ) { echo 'selected'; } }
 function checked( $value ) { if ( $value ) { echo 'checked'; } }
+function disabled( $value ) { if ( $value ) { echo 'disabled'; } }
 function get_plugin_data( $file ) { return [ 'Version' => 'test' ]; }
 function submit_button( $label ) { echo '<button type="submit">' . esc_html( $label ) . '</button>'; }
 
@@ -441,4 +466,170 @@ try {
 } catch ( RuntimeException $error ) {
 	expect_view( 'Insufficient permissions' === $error->getMessage(), 'Details require administrator access' );
 }
+
+$render_plugins = static function( array $args = [] ): string {
+	$_GET = [ 'page' => 'stuh-plugins' ] + $args;
+	ob_start();
+	try {
+		( new STUH_Plugin() )->render_plugins_page();
+		return ob_get_contents();
+	} finally {
+		ob_end_clean();
+	}
+};
+try {
+	$render_plugins();
+	throw new LogicException( 'Unauthorized inventory access was not rejected' );
+} catch ( RuntimeException $error ) {
+	expect_view( 'Insufficient permissions' === $error->getMessage(), 'Plugin inventory requires administrator access' );
+}
+unset( $GLOBALS['authorized'] );
+expect_view( str_contains( $render_plugins(), 'No client plugins reported yet.' ), 'Plugin inventory has an empty state' );
+
+$shared = [ 'file' => 'shared/shared.php', 'name' => 'Shared & Co', 'version' => '1.2', 'active' => true ];
+$GLOBALS['options'][ STUH_OPTION_CLIENTS ] = [
+	$client,
+	[ 'id' => 'site-2', 'site_url' => 'https://other.example', 'enabled' => false ],
+	[ 'id' => 'site-3', 'site_url' => 'https://empty.example' ],
+	[ 'id' => 'site-4', 'site_url' => 'https://unreported.example' ],
+];
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ] = [
+	'site-1' => [ 'data' => [ 'runtime' => [ 'updater' => '2.12.0' ], 'packages' => [ 'plugins' => [
+		[ 'file' => 'different.php', 'name' => 'Shared & Co', 'active' => false ],
+		$shared,
+		$shared,
+	] ] ] ],
+	'site-2' => [ 'data' => [ 'packages' => [ 'plugins' => [
+		array_replace( $shared, [ 'version' => '2.0', 'active' => false ] ),
+	] ] ] ],
+	'site-3' => [ 'data' => [ 'packages' => [ 'plugins' => [] ] ] ],
+	'removed' => [ 'data' => [ 'packages' => [ 'plugins' => [ [ 'file' => 'removed.php' ] ] ] ] ],
+];
+$inventory = $render_plugins();
+$xpath     = view_xpath( $inventory );
+expect_view( str_contains( $inventory, '3 of 4 client sites' ) && 2 === $xpath->query( '//tbody/tr' )->length, 'Inventory excludes removed clients and distinguishes plugins with the same name by plugin file' );
+expect_view( 0 === $xpath->query( '//tbody/tr/th/code' )->length && 'Shared & Co' === trim( $xpath->query( '//tbody/tr[1]/th' )->item( 0 )->textContent ), 'Plugin inventory shows the plugin name without the file path' );
+$counts = [];
+foreach ( $xpath->query( '//tbody/tr[1]/td' ) as $cell ) {
+	$counts[] = $cell->textContent;
+}
+expect_view( [ '2', '1', '1', '1', 'Needs Review' ] === $counts, 'Most-installed plugin is sorted first, counted once per site, excludes sites without reports from Not Installed, and starts unclassified' );
+$installed_heading = '//th[a[normalize-space(.)="Installed"]]';
+expect_view( 6 === $xpath->query( '//thead/th/a | //thead/tr/th/a' )->length && 1 === $xpath->query( $installed_heading . '[@aria-sort="descending"]' )->length, 'Inventory headings are sortable and identify the current direction' );
+parse_str( parse_url( $xpath->query( $installed_heading . '/a' )->item( 0 )->getAttribute( 'href' ), PHP_URL_QUERY ), $ascending );
+$sorted = view_xpath( $render_plugins( $ascending ) );
+expect_view( 1 === $sorted->query( $installed_heading . '[@aria-sort="ascending"]/a[contains(@href,"order=desc")]' )->length && 1 === $sorted->query( '//tbody/tr[1]/th//a[contains(@href,"stuh_plugin=different.php")]' )->length, 'Clicking Installed reverses the numeric sort and links back to descending' );
+$sorted = view_xpath( $render_plugins( [ 'orderby' => 'activated', 'order' => 'desc' ] ) );
+expect_view( 1 === $sorted->query( '//tbody/tr[1]/th//a[contains(@href,"stuh_plugin=shared%2Fshared.php")]' )->length, 'Activated sorts by its own count' );
+$link = $xpath->query( '//tbody/tr[1]//a' )->item( 0 );
+parse_str( parse_url( $link->getAttribute( 'href' ), PHP_URL_QUERY ), $query );
+$xpath = view_xpath( $render_plugins( $query ) );
+expect_view( 1 === $xpath->query( '//h1[text()="Shared & Co"]' )->length && 2 === $xpath->query( '//tbody/tr' )->length, 'Plugin link opens only sites with that plugin installed' );
+expect_view( 1 === $xpath->query( '//tbody/tr[th/a[contains(@href,"client_id=site-1") and contains(@href,"client_tab=packages")] and td[text()="1.2"] and td[text()="Activated"]]' )->length, 'Installed sites link to their package inventory and show reported version and activation' );
+expect_view( 1 === $xpath->query( '//tbody/tr[th/a[contains(@href,"client_id=site-2")] and td[text()="2.0"] and td[text()="Deactivated"]]' )->length, 'Includes deactivated plugins on disabled client sites' );
+expect_view( 1 === $xpath->query( '//form//input[@name="client_ids[]" and @value="site-1"]' )->length && 0 === $xpath->query( '//form//input[@name="client_ids[]" and @value="site-2"]' )->length, 'Only eligible clients can be selected for bulk actions' );
+$GLOBALS['options'][ STUH_OPTION_CLIENTS ][1]['enabled'] = true;
+$GLOBALS['options'][ STUH_OPTION_CLIENTS ][1]['api_key'] = 'another-test-key';
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-2']['data']['runtime']['updater'] = '2.11.9';
+$xpath = view_xpath( $render_plugins( $query ) );
+expect_view( 1 === $xpath->query( '//tr[th/a[contains(@href,"client_id=site-2")] and td[text()="2.11.9"] and td[text()="Update Switch Theme Updater to 2.12.0 or later."] and not(.//input)]' )->length, 'Outdated clients remain visible with an upgrade instruction but are not selectable' );
+$install_xpath = view_xpath( $render_plugins( [ 'stuh_install' => '1' ] ) );
+expect_view( 1 === $install_xpath->query( '//li[contains(.,"Updater 2.11.9") and .//input[@value="site-2" and @disabled]]' )->length && 1 === $install_xpath->query( '//input[@value="site-1" and not(@disabled)]' )->length, 'Install lists unsupported clients without allowing them to be selected' );
+unset( $GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-2']['data']['runtime'] );
+$xpath = view_xpath( $render_plugins( $query ) );
+expect_view( 1 === $xpath->query( '//tr[th/a[contains(@href,"client_id=site-2")] and td[text()="Not reported"] and td[contains(text(),"Refresh client diagnostics")] and not(.//input)]' )->length, 'An unknown client version is shown and excluded from selection' );
+try {
+	$render_plugins( [ 'stuh_plugin' => 'missing.php' ] );
+	throw new LogicException( 'Missing plugin was not rejected' );
+} catch ( RuntimeException $error ) {
+	expect_view( 'This plugin could not be found in the reported inventories.' === $error->getMessage(), 'Unknown plugins produce an explicit error' );
+}
+
+$manage_plugin = static function( array $args ): ViewAjaxResponse {
+	$_POST = $args + [ '_ajax_nonce' => 'test-nonce', 'client_id' => 'site-1', 'file' => 'shared/shared.php' ];
+	try {
+		( new STUH_Plugin() )->ajax_manage_client_plugin();
+	} catch ( ViewAjaxResponse $response ) {
+		return $response;
+	} finally {
+		$_POST = [];
+	}
+	throw new LogicException( 'No AJAX response' );
+};
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['gravity_forms_import'] = [ 'existing' => true ];
+$GLOBALS['plugin_requests'] = [];
+expect_view( 403 === $manage_plugin( [ 'operation' => 'uninstall', '_ajax_nonce' => 'invalid' ] )->status, 'Plugin mutations require a nonce' );
+$missing_version = $manage_plugin( [ 'operation' => 'deactivate', 'client_id' => 'site-2' ] );
+expect_view( 400 === $missing_version->status && str_contains( $missing_version->data['message'], 'not reported' ) && ! $GLOBALS['plugin_requests'], 'Requests for clients without a known version are blocked before contacting the client' );
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-2']['data']['runtime']['updater'] = '2.11.9';
+$old_version = $manage_plugin( [ 'operation' => 'deactivate', 'client_id' => 'site-2' ] );
+expect_view( 400 === $old_version->status && str_contains( $old_version->data['message'], '2.12.0' ) && ! $GLOBALS['plugin_requests'], 'Direct requests cannot bypass the minimum updater version' );
+$GLOBALS['options'][ STUH_OPTION_CLIENTS ][1]['enabled'] = false;
+expect_view( 400 === $manage_plugin( [ 'operation' => 'deactivate', 'client_id' => 'site-2' ] )->status && ! $GLOBALS['plugin_requests'], 'Disabled clients cannot be mutated' );
+$GLOBALS['plugin_response'] = [ 'status' => 404, 'body' => [ 'code' => 'rest_no_route' ] ];
+expect_view( str_contains( $manage_plugin( [ 'operation' => 'uninstall' ] )->data['message'], 'Update Switch Theme Updater' ), 'Older clients give an actionable error' );
+$GLOBALS['plugin_response'] = [ 'status' => 200, 'body' => [ 'operation' => 'deactivate', 'file' => $shared['file'], 'plugins' => [ $shared ] ] ];
+$before = STUH_Plugin::get_telemetry();
+expect_view( ! $manage_plugin( [ 'operation' => 'deactivate' ] )->success && $before === STUH_Plugin::get_telemetry(), 'Unconfirmed mutations do not rewrite inventory' );
+$inactive = array_replace( $shared, [ 'active' => false ] );
+$GLOBALS['plugin_response']['body']['plugins'] = [ $inactive ];
+expect_view( $manage_plugin( [ 'operation' => 'deactivate' ] )->success, 'A confirmed plugin mutation succeeds' );
+$after = STUH_Plugin::get_telemetry()['site-1'];
+expect_view( [ $inactive ] === $after['data']['packages']['plugins'] && $after['gravity_forms_import'] === $before['site-1']['gravity_forms_import'], 'Successful mutations update the inventory without replacing other telemetry' );
+[ $url, $request ] = end( $GLOBALS['plugin_requests'] );
+expect_view( 'https://first.example/wp-json/stu-client/v1/plugins/manage' === $url && true === $request['sslverify'] && 0 === $request['redirection'] && 'test-key' === $request['headers']['X-STU-Key'], 'Mutations only send the configured client key over verified HTTPS without redirects' );
+$GLOBALS['plugin_response']['body'] = [ 'operation' => 'install', 'file' => $inactive['file'], 'plugins' => [ $inactive ] ];
+expect_view( $manage_plugin( [ 'operation' => 'install', 'source' => 'catalogue', 'slug' => 'shared' ] )->success, 'Install works by catalogue slug without depending on an installed file' );
+expect_view( [ 'operation' => 'install', 'source' => 'catalogue', 'slug' => 'shared' ] === end( $GLOBALS['plugin_requests'] )[1]['body'], 'The host sends the selected source and slug, not a package URL' );
+
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data']['packages']['plugins'][] = [
+	'file' => 'different.php', 'name' => $shared['name'], 'active' => false,
+];
+$before = STUH_Plugin::get_telemetry();
+$requests = count( $GLOBALS['plugin_requests'] );
+$policy_fields = [ 'plugin_file' => $shared['file'], 'plugin_policy' => 'recommended' ];
+$redirect = post_view_action( 'save_plugin_policy', $policy_fields );
+parse_str( parse_url( $redirect, PHP_URL_QUERY ), $query );
+$xpath = view_xpath( $render_plugins( $query ) );
+expect_view( $query['stuh_plugin'] === $shared['file'] && 1 === $xpath->query( '//select[@name="plugin_policy"]/option[@selected and text()="Recommended"]' )->length, 'Saved policy returns to the plugin details and shows the selected state' );
+$xpath = view_xpath( $render_plugins() );
+expect_view( 1 === $xpath->query( '//tr[th//a[contains(@href,"stuh_plugin=shared%2Fshared.php")]]/td[text()="Recommended"]' )->length && 1 === $xpath->query( '//tr[th//a[contains(@href,"stuh_plugin=different.php")]]/td[text()="Needs Review"]' )->length, 'Policies appear in the inventory and are keyed by file, not shared display names' );
+$saved_policies = get_option( STUH_OPTION_PLUGIN_POLICIES );
+$GLOBALS['options'][ STUH_OPTION_PLUGIN_POLICIES ] += [
+	'require.php' => 'required', 'approve.php' => 'approved', 'retire.php' => 'phase_out', 'deny.php' => 'not_allowed',
+];
+$policy_order = [ 'Required', 'Recommended', 'Approved', 'Needs Review', 'Phase Out', 'Not Allowed' ];
+foreach ( [ 'asc' => $policy_order, 'desc' => array_reverse( $policy_order ) ] as $order => $expected ) {
+	$sorted = view_xpath( $render_plugins( [ 'orderby' => 'policy', 'order' => $order ] ) );
+	$actual = [];
+	foreach ( $sorted->query( '//tbody/tr/td[last()]' ) as $cell ) {
+		$actual[] = $cell->textContent;
+	}
+	expect_view( $expected === $actual, 'Policy sorting follows the policy priority in both directions' );
+}
+$GLOBALS['options'][ STUH_OPTION_PLUGIN_POLICIES ] = $saved_policies;
+expect_view( $before === STUH_Plugin::get_telemetry() && $requests === count( $GLOBALS['plugin_requests'] ), 'Saving a policy changes no installations or telemetry' );
+foreach ( [
+	[ [ '_wpnonce' => 'invalid' ], 'Invalid nonce' ],
+	[ [ 'plugin_policy' => 'made_up' ], 'Select a plugin and a valid policy state.' ],
+	[ [ 'plugin_file' => 'unknown.php' ], 'This plugin could not be found in the reported inventories.' ],
+] as [ $fields, $message ] ) {
+	try {
+		post_view_action( 'save_plugin_policy', $fields + $policy_fields );
+		throw new LogicException( 'Invalid policy write was accepted' );
+	} catch ( RuntimeException $error ) {
+		expect_view( $message === $error->getMessage() && [ $shared['file'] => 'recommended' ] === get_option( STUH_OPTION_PLUGIN_POLICIES ), 'Invalid policy writes do not alter saved state' );
+	} finally {
+		$_POST = [];
+	}
+}
+
+$redirect = post_view_action( 'save_plugin_policy', [ 'plugin_policy' => 'needs_review' ] + $policy_fields );
+expect_view( str_contains( $redirect, 'stuh_plugin=' ) && [] === get_option( STUH_OPTION_PLUGIN_POLICIES ), 'Resetting a reported plugin keeps the user on its details and clears its policy' );
+post_view_action( 'save_plugin_policy', [ 'plugin_policy' => 'not_allowed' ] + $policy_fields );
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ] = [];
+$xpath = view_xpath( $render_plugins() );
+expect_view( 1 === $xpath->query( '//tr[th//a[text()="shared" and contains(@href,"stuh_plugin=shared%2Fshared.php")] and td[text()="Not Allowed"]]/td[1][text()="0"]' )->length, 'Classified plugins with no reports stay visible without showing their file paths' );
+$redirect = post_view_action( 'save_plugin_policy', [ 'plugin_policy' => 'needs_review' ] + $policy_fields );
+expect_view( ! str_contains( $redirect, 'stuh_plugin=' ) && str_contains( $render_plugins(), 'No client plugins reported yet.' ), 'Resetting a policy-only entry returns to the inventory and removes the entry' );
 echo "Client details regression checks passed.\n";

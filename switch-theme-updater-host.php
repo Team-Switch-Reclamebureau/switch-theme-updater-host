@@ -20,6 +20,7 @@ define( 'STUH_OPTION_SETTINGS',   'stuh_settings' );
 define( 'STUH_OPTION_UNVERIFIED', 'stuh_unverified' );
 define( 'STUH_OPTION_WHITELIST',  'stuh_whitelist' );
 define( 'STUH_OPTION_TELEMETRY',  'stuh_telemetry' );
+define( 'STUH_OPTION_PLUGIN_POLICIES', 'stuh_plugin_policies' );
 define( 'STUH_OPTION_EXTERNAL_PARTIES', 'stuh_external_parties' );
 define( 'STUH_OPTION_CLONE_SCHEMA_VERSION', 'stuh_clone_schema_version' );
 define( 'STUH_REST_NS',           'stu-host/v1' );
@@ -33,6 +34,7 @@ if ( ! defined( 'STUH_CLONE_ARTIFACT_DIR' ) ) {
 class STUH_Plugin {
 	private $clients_page_hook = '';
 	private const CLONE_SCHEMA_VERSION = '6';
+	private const MIN_PLUGIN_MANAGEMENT_VERSION = '2.12.0';
 
 	/**
 	 * Legacy mu-plugin this plugin used to write. It never worked: it hooked a
@@ -47,6 +49,7 @@ class STUH_Plugin {
 		add_action( 'admin_menu',    [ $this, 'register_admin_menu' ] );
 		add_action( 'admin_enqueue_scripts', [ $this, 'enqueue_clients_styles' ] );
 		add_action( 'admin_init',    [ $this, 'handle_admin_actions' ] );
+		add_action( 'wp_ajax_stuh_manage_client_plugin', [ $this, 'ajax_manage_client_plugin' ] );
 		add_action( 'init',          [ $this, 'maybe_create_clone_tables' ] );
 		add_action( 'init',          [ $this, 'maybe_schedule_clone_artifact_cleanup' ] );
 		add_action( 'rest_api_init', [ $this, 'register_rest_routes' ] );
@@ -2910,6 +2913,27 @@ class STUH_Plugin {
 			'stuh',
 			[ $this, 'render_clients_page' ]
 		);
+		$plugins_hook = add_submenu_page(
+			'stuh',
+			__( 'Plugins', 'stuh' ),
+			__( 'Plugins', 'stuh' ),
+			'manage_options',
+			'stuh-plugins',
+			[ $this, 'render_plugins_page' ]
+		);
+		add_action( 'admin_enqueue_scripts', static function( string $hook ) use ( $plugins_hook ): void {
+			if ( $plugins_hook === $hook ) {
+				$script = 'assets/js/plugin-management.js';
+				wp_enqueue_script( 'stuh-plugin-management', plugins_url( $script, __FILE__ ), [], (string) filemtime( __DIR__ . '/' . $script ), true );
+				wp_localize_script( 'stuh-plugin-management', 'stuhPluginManagement', [
+					'select'    => __( 'Select at least one client site.', 'stuh' ),
+					'uninstall' => __( 'Permanently uninstall this plugin from the selected sites? It may delete plugin data.', 'stuh' ),
+					'progress'  => __( 'Working…', 'stuh' ),
+					'failed'    => __( 'The result could not be confirmed. Refresh the inventory before retrying.', 'stuh' ),
+					'done'      => __( 'Finished. Review each site’s result, then reload the inventory for current status.', 'stuh' ),
+				] );
+			}
+		} );
 		add_submenu_page(
 			'stuh',
 			__( 'External Parties', 'stuh' ),
@@ -3671,7 +3695,7 @@ class STUH_Plugin {
 
 	public function handle_admin_actions(): void {
 		if ( empty( $_POST['stuh_action'] ) || ! current_user_can( 'manage_options' ) ) {
-			if ( 'import_gravity_forms' === ( $_POST['stuh_action'] ?? '' ) ) {
+			if ( in_array( $_POST['stuh_action'] ?? '', [ 'import_gravity_forms', 'save_plugin_policy' ], true ) ) {
 				wp_die( esc_html__( 'Insufficient permissions', 'stuh' ) );
 			}
 			return;
@@ -3682,6 +3706,10 @@ class STUH_Plugin {
 		$clients = self::get_clients();
 
 		switch ( $action ) {
+
+			case 'save_plugin_policy':
+				self::save_plugin_policy( $clients );
+				exit;
 
 			case 'import_gravity_forms':
 				$id = isset( $_POST['client_id'] ) && is_string( $_POST['client_id'] ) ? sanitize_text_field( wp_unslash( $_POST['client_id'] ) ) : '';
@@ -6309,6 +6337,484 @@ class STUH_Plugin {
 		<?php endif; ?>
 	</div>
 	<?php
+	}
+
+	// --------------------------------------------------------
+	// Admin page: plugin inventory
+	// --------------------------------------------------------
+
+	private static function plugin_policy_labels(): array {
+		return [
+			'required'     => __( 'Required', 'stuh' ),
+			'recommended'  => __( 'Recommended', 'stuh' ),
+			'approved'     => __( 'Approved', 'stuh' ),
+			'needs_review' => __( 'Needs Review', 'stuh' ),
+			'phase_out'    => __( 'Phase Out', 'stuh' ),
+			'not_allowed'  => __( 'Not Allowed', 'stuh' ),
+		];
+	}
+
+	private static function plugin_details_url( string $file ): string {
+		return admin_url( 'admin.php?page=stuh-plugins&stuh_plugin=' . rawurlencode( $file ) );
+	}
+
+	private static function save_plugin_policy( array $clients ): void {
+		$file     = is_string( $_POST['plugin_file'] ?? null ) ? wp_unslash( $_POST['plugin_file'] ) : '';
+		$state    = is_string( $_POST['plugin_policy'] ?? null ) ? wp_unslash( $_POST['plugin_policy'] ) : '';
+		$policies = (array) get_option( STUH_OPTION_PLUGIN_POLICIES, [] );
+		if ( '' === $file || ! isset( self::plugin_policy_labels()[ $state ] ) ) {
+			wp_die( esc_html__( 'Select a plugin and a valid policy state.', 'stuh' ) );
+		}
+
+		$has_policy = isset( $policies[ $file ] );
+		$reported   = false;
+		if ( ! $has_policy || 'needs_review' === $state ) {
+			$telemetry = self::get_telemetry();
+			foreach ( $clients as $client ) {
+				$items = $telemetry[ $client['id'] ]['data']['packages']['plugins'] ?? null;
+				if ( is_array( $items ) && in_array( $file, array_column( $items, 'file' ), true ) ) {
+					$reported = true;
+					break;
+				}
+			}
+			if ( ! $has_policy && ! $reported ) {
+				wp_die( esc_html__( 'This plugin could not be found in the reported inventories.', 'stuh' ) );
+			}
+		}
+
+		$updated = $policies;
+		if ( 'needs_review' === $state ) {
+			unset( $updated[ $file ] );
+		} else {
+			$updated[ $file ] = $state;
+		}
+		if ( $updated !== $policies && ! update_option( STUH_OPTION_PLUGIN_POLICIES, $updated, false ) ) {
+			wp_die( esc_html__( 'The plugin policy could not be saved.', 'stuh' ) );
+		}
+
+		$details_url = self::plugin_details_url( $file );
+		if ( 'needs_review' === $state && ! $reported ) {
+			$details_url = admin_url( 'admin.php?page=stuh-plugins' );
+		}
+		wp_safe_redirect( add_query_arg( 'stuh_policy_saved', '1', $details_url ) );
+	}
+
+	private static function client_plugin_action_status( array $client, array $data ): array {
+		$version = $data['runtime']['updater'] ?? '';
+		$version = is_string( $version ) && preg_match( '/\A\d+\.\d+(?:\.\d+)*(?:[-+][a-z0-9.-]+)?\z/i', $version ) ? $version : '';
+		$blocked = match ( true ) {
+			empty( $client['enabled'] ) => __( 'Client disabled', 'stuh' ),
+			empty( $client['api_key'] ) => __( 'Client API key missing', 'stuh' ),
+			'https' !== wp_parse_url( (string) ( $client['site_url'] ?? '' ), PHP_URL_SCHEME ) => __( 'HTTPS required', 'stuh' ),
+			! empty( $data['site']['multisite'] ) => __( 'Multisite not supported', 'stuh' ),
+			'' === $version => __( 'Updater version not reported. Refresh client diagnostics.', 'stuh' ),
+			version_compare( $version, self::MIN_PLUGIN_MANAGEMENT_VERSION, '<' ) => sprintf(
+				/* translators: %s: minimum supported Switch Theme Updater version. */
+				__( 'Update Switch Theme Updater to %s or later.', 'stuh' ),
+				self::MIN_PLUGIN_MANAGEMENT_VERSION
+			),
+			default => '',
+		};
+		return [ 'version' => $version, 'blocked' => $blocked ];
+	}
+
+	private static function is_protected_client_plugin( string $file ): bool {
+		return in_array( basename( $file ), [ 'switch-theme-updater.php', 'switch-theme-updater-host.php' ], true );
+	}
+
+	public function ajax_manage_client_plugin(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( [ 'message' => __( 'Insufficient permissions.', 'stuh' ) ], 403 );
+		}
+		check_ajax_referer( 'stuh_manage_client_plugin' );
+
+		$input = static fn( string $key ): string => is_string( $_POST[ $key ] ?? null ) ? wp_unslash( $_POST[ $key ] ) : '';
+		$id    = $input( 'client_id' );
+		$client = self::find_client_by_id( $id );
+		if ( ! $client ) {
+			wp_send_json_error( [ 'message' => __( 'The selected client site could not be found.', 'stuh' ) ], 400 );
+		}
+		$telemetry = self::get_telemetry();
+		$data      = (array) ( $telemetry[ $id ]['data'] ?? [] );
+		$status    = self::client_plugin_action_status( $client, $data );
+		if ( '' !== $status['blocked'] ) {
+			wp_send_json_error( [ 'message' => $status['blocked'] ], 400 );
+		}
+
+		$operation = $input( 'operation' );
+		$payload   = [ 'operation' => $operation ];
+		$file      = $input( 'file' );
+		if ( 'install' === $operation ) {
+			$source = $input( 'source' );
+			$slug   = $input( 'slug' );
+			if ( ! in_array( $source, [ 'wordpress.org', 'catalogue' ], true ) || ! preg_match( '/\A[a-z0-9][a-z0-9-]{0,99}\z/', $slug ) ) {
+				wp_send_json_error( [ 'message' => __( 'Choose an installation source and enter a valid plugin slug.', 'stuh' ) ], 400 );
+			}
+			$payload += [ 'source' => $source, 'slug' => $slug ];
+		} else {
+			$items = $data['packages']['plugins'] ?? [];
+			if ( ! in_array( $operation, [ 'activate', 'deactivate', 'uninstall' ], true ) || '' === $file ||
+				self::is_protected_client_plugin( $file ) || ! is_array( $items ) || ! in_array( $file, array_column( $items, 'file' ), true ) ) {
+				wp_send_json_error( [ 'message' => __( 'Select a reported plugin that can be managed on this site.', 'stuh' ) ], 400 );
+			}
+			$payload['file'] = $file;
+		}
+
+		$response = wp_safe_remote_post(
+			trailingslashit( $client['site_url'] ) . 'wp-json/stu-client/v1/plugins/manage',
+			[
+				'headers'     => [ 'X-STU-Key' => $client['api_key'] ],
+				'body'        => $payload,
+				'sslverify'   => true,
+				'redirection' => 0,
+				'timeout'     => 300,
+			]
+		);
+		if ( is_wp_error( $response ) ) {
+			wp_send_json_error( [ 'message' => sprintf( __( 'Could not confirm the result from the client: %s', 'stuh' ), $response->get_error_message() ) ], 502 );
+		}
+
+		$status = wp_remote_retrieve_response_code( $response );
+		$body   = json_decode( wp_remote_retrieve_body( $response ), true );
+		if ( $status < 200 || $status >= 300 ) {
+			$message = match ( $body['code'] ?? '' ) {
+				'rest_no_route' => __( 'Update Switch Theme Updater on this client to use remote plugin management.', 'stuh' ),
+				default => is_string( $body['message'] ?? null ) ? $body['message'] : sprintf( __( 'The client returned HTTP %d.', 'stuh' ), $status ),
+			};
+			wp_send_json_error( [ 'message' => $message ], 502 );
+		}
+
+		$reported_file = $body['file'] ?? null;
+		$plugins       = $body['plugins'] ?? null;
+		if ( ( $body['operation'] ?? null ) !== $operation || ! is_string( $reported_file ) || '' === $reported_file ||
+			( 'install' !== $operation && $reported_file !== $file ) || ! is_array( $plugins ) || ! array_is_list( $plugins ) ) {
+			wp_send_json_error( [ 'message' => __( 'The client returned an invalid response. Refresh the inventory before retrying.', 'stuh' ) ], 502 );
+		}
+
+		$active_by_file = array_column( $plugins, 'active', 'file' );
+		$confirmed      = match ( $operation ) {
+			'install'    => false === ( $active_by_file[ $reported_file ] ?? null ),
+			'activate'   => true === ( $active_by_file[ $file ] ?? null ),
+			'deactivate' => false === ( $active_by_file[ $file ] ?? null ),
+			'uninstall'  => ! in_array( $file, array_column( $plugins, 'file' ), true ),
+		};
+		if ( ! $confirmed ) {
+			wp_send_json_error( [ 'message' => __( 'The client inventory did not confirm the requested change. Refresh the inventory before retrying.', 'stuh' ) ], 502 );
+		}
+
+		$telemetry = self::get_telemetry();
+		$telemetry[ $id ]['data']['packages']['plugins'] = $plugins;
+		if ( ! self::save_telemetry( $telemetry ) ) {
+			wp_send_json_error( [ 'message' => __( 'The operation succeeded, but the updated inventory could not be saved.', 'stuh' ) ], 500 );
+		}
+		wp_send_json_success( [ 'message' => sprintf( __( 'Completed: %s', 'stuh' ), $reported_file ) ] );
+	}
+
+	private static function plugin_management_form_start(): void {
+		?>
+		<form class="stuh-plugin-management" method="post" action="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>">
+			<?php wp_nonce_field( 'stuh_manage_client_plugin', '_ajax_nonce', false ); ?>
+			<input type="hidden" name="action" value="stuh_manage_client_plugin">
+			<noscript><p><?php esc_html_e( 'JavaScript is required to manage plugins remotely.', 'stuh' ); ?></p></noscript>
+		<?php
+	}
+
+	private static function plugin_management_form_end(): void {
+		?>
+			<p role="status" class="stuh-plugin-progress"></p>
+			<ul class="stuh-plugin-results" aria-live="polite"></ul>
+		</form>
+		<?php
+	}
+
+	private function render_plugin_install_page( array $clients, array $telemetry, string $inventory_url ): void {
+		$catalogue = $this->rest_plugin_catalogue();
+		?>
+		<div class="wrap">
+			<h1><?php esc_html_e( 'Install a Plugin', 'stuh' ); ?></h1>
+			<p><a href="<?php echo esc_url( $inventory_url ); ?>"><?php esc_html_e( 'Back to Plugins', 'stuh' ); ?></a></p>
+			<p><?php esc_html_e( 'Installs plugins without activating them. Only compatible client sites can be selected.', 'stuh' ); ?></p>
+			<?php self::plugin_management_form_start(); ?>
+			<input type="hidden" name="operation" value="install">
+			<p>
+				<label for="stuh-plugin-source"><?php esc_html_e( 'Source', 'stuh' ); ?></label>
+				<select id="stuh-plugin-source" name="source">
+					<option value="wordpress.org">WordPress.org</option>
+					<?php if ( ! is_wp_error( $catalogue ) ) : ?>
+						<option value="catalogue"><?php esc_html_e( 'Host Catalogue', 'stuh' ); ?></option>
+					<?php endif; ?>
+				</select>
+				<label for="stuh-plugin-slug"><?php esc_html_e( 'Plugin slug', 'stuh' ); ?></label>
+				<input type="text" id="stuh-plugin-slug" name="slug" required pattern="[a-z0-9][a-z0-9\-]{0,99}">
+				<?php if ( is_wp_error( $catalogue ) ) : ?>
+					<span><?php echo esc_html( $catalogue->get_error_message() ); ?></span>
+				<?php else : ?>
+					<label for="stuh-catalogue-slug" hidden><?php esc_html_e( 'Catalogue plugin', 'stuh' ); ?></label>
+					<select id="stuh-catalogue-slug" hidden disabled>
+						<option value=""><?php esc_html_e( 'Select a plugin', 'stuh' ); ?></option>
+						<?php foreach ( $catalogue->get_data()['items'] as $entry ) : ?>
+							<?php if ( ! empty( $entry['released'] ) && is_string( $entry['slug'] ?? null ) ) : ?>
+								<option value="<?php echo esc_attr( $entry['slug'] ); ?>"><?php echo esc_html( $entry['name'] ?? $entry['slug'] ); ?></option>
+							<?php endif; ?>
+						<?php endforeach; ?>
+					</select>
+				<?php endif; ?>
+			</p>
+			<fieldset>
+				<legend><?php esc_html_e( 'Client sites', 'stuh' ); ?></legend>
+				<ul>
+					<?php foreach ( $clients as $client ) : ?>
+						<?php
+						$id     = $client['id'];
+						$url    = (string) ( $client['site_url'] ?? '' );
+						$status = self::client_plugin_action_status( $client, (array) ( $telemetry[ $id ]['data'] ?? [] ) );
+						?>
+						<li>
+							<label><input type="checkbox" name="client_ids[]" value="<?php echo esc_attr( $id ); ?>" data-site="<?php echo esc_attr( $url ?: $id ); ?>" <?php disabled( '' !== $status['blocked'] ); ?>> <?php echo esc_html( self::client_url_label( $url ) ?: $id ); ?></label>
+							<?php if ( '' !== $status['version'] ) : ?>
+								&mdash; <?php echo esc_html( sprintf( __( 'Updater %s', 'stuh' ), $status['version'] ) ); ?>
+							<?php endif; ?>
+							<?php if ( '' !== $status['blocked'] ) : ?>
+								&mdash; <?php echo esc_html( $status['blocked'] ); ?>
+							<?php endif; ?>
+						</li>
+					<?php endforeach; ?>
+				</ul>
+			</fieldset>
+			<button class="button button-primary" type="submit" disabled><?php esc_html_e( 'Install on selected sites', 'stuh' ); ?></button>
+			<?php self::plugin_management_form_end(); ?>
+		</div>
+		<?php
+	}
+
+	public function render_plugins_page(): void {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Insufficient permissions', 'stuh' ) );
+		}
+
+		$clients       = self::get_clients();
+		$telemetry     = self::get_telemetry();
+		$plugins       = [];
+		$reports       = 0;
+		$inventory_url = admin_url( 'admin.php?page=stuh-plugins' );
+		$plugin_file   = isset( $_GET['stuh_plugin'] ) && is_string( $_GET['stuh_plugin'] ) ? wp_unslash( $_GET['stuh_plugin'] ) : '';
+		if ( isset( $_GET['stuh_install'] ) ) {
+			$this->render_plugin_install_page( $clients, $telemetry, $inventory_url );
+			return;
+		}
+
+		$policies       = (array) get_option( STUH_OPTION_PLUGIN_POLICIES, [] );
+		$policy_labels  = self::plugin_policy_labels();
+		$policy_for     = static fn( $file ): string => $policies[ $file ] ?? 'needs_review';
+		$policy_saved   = '1' === ( $_GET['stuh_policy_saved'] ?? '' );
+		foreach ( array_keys( $policies ) as $file ) {
+			$plugins[ $file ] = [ 'sites' => [] ];
+		}
+
+		foreach ( $clients as $client ) {
+			$id    = (string) $client['id'];
+			$data  = (array) ( $telemetry[ $id ]['data'] ?? [] );
+			$items = $data['packages']['plugins'] ?? null;
+			if ( ! is_array( $items ) ) {
+				continue;
+			}
+			++$reports;
+			$actions = self::client_plugin_action_status( $client, $data );
+			foreach ( $items as $item ) {
+				$file = is_array( $item ) ? ( $item['file'] ?? null ) : null;
+				if ( ! is_string( $file ) || '' === $file || isset( $plugins[ $file ]['sites'][ $id ] ) ) {
+					continue;
+				}
+				$name = $item['name'] ?? null;
+				if ( is_string( $name ) && '' !== $name ) {
+					$plugins[ $file ]['name'] ??= $name;
+				}
+				$plugins[ $file ]['sites'][ $id ] = [
+					'label'   => self::client_url_label( (string) ( $client['site_url'] ?? '' ) ),
+					'active'  => ! empty( $item['active'] ),
+					'version' => is_string( $item['version'] ?? null ) ? $item['version'] : '',
+					'actions' => $actions,
+				];
+			}
+		}
+
+		if ( isset( $_GET['stuh_plugin'] ) ) {
+			$plugin = $plugins[ $plugin_file ] ?? null;
+			if ( null === $plugin ) {
+				wp_die( esc_html__( 'This plugin could not be found in the reported inventories.', 'stuh' ) );
+			}
+			uasort( $plugin['sites'], static fn( array $a, array $b ): int => strcasecmp( $a['label'], $b['label'] ) );
+			$protected  = self::is_protected_client_plugin( $plugin_file );
+			$can_manage = ! $protected && in_array( '', array_column( array_column( $plugin['sites'], 'actions' ), 'blocked' ), true );
+			?>
+			<div class="wrap">
+				<h1><?php echo esc_html( $plugin['name'] ?? $plugin_file ); ?></h1>
+				<p><code><?php echo esc_html( $plugin_file ); ?></code></p>
+				<p><a href="<?php echo esc_url( $inventory_url ); ?>"><?php esc_html_e( 'Back to Plugins', 'stuh' ); ?></a></p>
+				<?php if ( $policy_saved ) : ?>
+					<div class="notice notice-success is-dismissible"><p><?php esc_html_e( 'Plugin policy saved.', 'stuh' ); ?></p></div>
+				<?php endif; ?>
+				<form method="post">
+					<?php wp_nonce_field( 'stuh_admin' ); ?>
+					<input type="hidden" name="stuh_action" value="save_plugin_policy">
+					<input type="hidden" name="plugin_file" value="<?php echo esc_attr( $plugin_file ); ?>">
+					<label for="stuh-plugin-policy"><strong><?php esc_html_e( 'Plugin policy', 'stuh' ); ?></strong></label>
+					<select id="stuh-plugin-policy" name="plugin_policy" aria-describedby="stuh-plugin-policy-description">
+						<?php foreach ( $policy_labels as $state => $label ) : ?>
+							<option value="<?php echo esc_attr( $state ); ?>" <?php selected( $policy_for( $plugin_file ), $state ); ?>><?php echo esc_html( $label ); ?></option>
+						<?php endforeach; ?>
+					</select>
+					<button class="button" type="submit"><?php esc_html_e( 'Save Policy', 'stuh' ); ?></button>
+					<p class="description" id="stuh-plugin-policy-description"><?php esc_html_e( 'Applies across all client sites. This label does not change any installations or prevent management actions.', 'stuh' ); ?></p>
+				</form>
+				<?php if ( $can_manage ) : ?>
+					<?php self::plugin_management_form_start(); ?>
+					<input type="hidden" name="file" value="<?php echo esc_attr( $plugin_file ); ?>">
+					<p><?php esc_html_e( 'Select one or more sites. Deactivate a plugin before uninstalling it.', 'stuh' ); ?></p>
+					<p>
+						<select name="operation" aria-label="<?php esc_attr_e( 'Bulk plugin action', 'stuh' ); ?>" required>
+							<option value=""><?php esc_html_e( 'Bulk actions', 'stuh' ); ?></option>
+							<option value="activate"><?php esc_html_e( 'Activate', 'stuh' ); ?></option>
+							<option value="deactivate"><?php esc_html_e( 'Deactivate', 'stuh' ); ?></option>
+							<option value="uninstall"><?php esc_html_e( 'Uninstall', 'stuh' ); ?></option>
+						</select>
+						<button class="button" type="submit" disabled><?php esc_html_e( 'Apply', 'stuh' ); ?></button>
+					</p>
+				<?php endif; ?>
+				<table class="widefat striped">
+					<caption class="screen-reader-text"><?php esc_html_e( 'Client sites with this plugin installed', 'stuh' ); ?></caption>
+					<thead>
+						<tr>
+							<?php if ( $can_manage ) : ?>
+								<td class="manage-column check-column"><input type="checkbox" class="stuh-select-all" aria-label="<?php esc_attr_e( 'Select all eligible sites', 'stuh' ); ?>"></td>
+							<?php endif; ?>
+							<th scope="col"><?php esc_html_e( 'Client Site', 'stuh' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Version', 'stuh' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Status', 'stuh' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Updater Version', 'stuh' ); ?></th>
+							<th scope="col"><?php esc_html_e( 'Plugin Actions', 'stuh' ); ?></th>
+						</tr>
+					</thead>
+					<tbody>
+						<?php foreach ( $plugin['sites'] as $id => $site ) : ?>
+						<tr>
+							<?php if ( $can_manage ) : ?>
+								<td class="check-column">
+									<?php if ( '' === $site['actions']['blocked'] ) : ?>
+										<input type="checkbox" name="client_ids[]" value="<?php echo esc_attr( $id ); ?>" data-site="<?php echo esc_attr( $site['label'] ?: $id ); ?>" aria-label="<?php echo esc_attr( sprintf( __( 'Select %s', 'stuh' ), $site['label'] ?: $id ) ); ?>">
+									<?php endif; ?>
+								</td>
+							<?php endif; ?>
+							<th scope="row"><a href="<?php echo esc_url( add_query_arg( [
+								'page'       => 'stuh',
+								'client_id'  => $id,
+								'client_tab' => 'packages',
+							], admin_url( 'admin.php' ) ) ); ?>"><?php echo esc_html( $site['label'] ?: $id ); ?></a></th>
+							<td><?php echo '' === $site['version'] ? '&mdash;' : esc_html( $site['version'] ); ?></td>
+							<td><?php echo $site['active'] ? esc_html__( 'Activated', 'stuh' ) : esc_html__( 'Deactivated', 'stuh' ); ?></td>
+							<td><?php echo esc_html( $site['actions']['version'] ?: __( 'Not reported', 'stuh' ) ); ?></td>
+							<td><?php echo esc_html( $protected ? __( 'Protected plugin', 'stuh' ) : ( $site['actions']['blocked'] ?: __( 'Supported', 'stuh' ) ) ); ?></td>
+						</tr>
+						<?php endforeach; ?>
+					</tbody>
+				</table>
+				<?php if ( ! $plugin['sites'] ) : ?>
+					<p><?php esc_html_e( 'No client sites currently report this plugin installed.', 'stuh' ); ?></p>
+				<?php endif; ?>
+				<?php if ( $can_manage ) : ?>
+					<?php self::plugin_management_form_end(); ?>
+				<?php endif; ?>
+			</div>
+			<?php
+			return;
+		}
+
+		$columns = [
+			'name'          => __( 'Plugin', 'stuh' ),
+			'installed'     => __( 'Installed', 'stuh' ),
+			'activated'     => __( 'Activated', 'stuh' ),
+			'deactivated'   => __( 'Deactivated', 'stuh' ),
+			'not_installed' => __( 'Not Installed', 'stuh' ),
+			'policy'        => __( 'Policy', 'stuh' ),
+		];
+		$orderby = is_string( $_GET['orderby'] ?? null ) && isset( $columns[ $_GET['orderby'] ] ) ? $_GET['orderby'] : 'installed';
+		$order   = in_array( $_GET['order'] ?? '', [ 'asc', 'desc' ], true ) ? $_GET['order'] : ( 'installed' === $orderby ? 'desc' : 'asc' );
+		$policy_rank = array_flip( array_keys( $policy_labels ) );
+		foreach ( $plugins as $file => $plugin ) {
+			$installed = count( $plugin['sites'] );
+			$activated = count( array_filter( array_column( $plugin['sites'], 'active' ) ) );
+			$plugins[ $file ] = [
+				'name'          => $plugin['name'] ?? basename( (string) $file, '.php' ),
+				'installed'     => $installed,
+				'activated'     => $activated,
+				'deactivated'   => $installed - $activated,
+				'not_installed' => $reports - $installed,
+				'policy'        => $policy_for( $file ),
+			];
+		}
+		uasort( $plugins, static function( array $a, array $b ) use ( $orderby, $order, $policy_rank ): int {
+			$cmp = match ( $orderby ) {
+				'policy' => $policy_rank[ $a['policy'] ] <=> $policy_rank[ $b['policy'] ],
+				'name'   => strcasecmp( $a['name'], $b['name'] ),
+				default  => $a[ $orderby ] <=> $b[ $orderby ],
+			};
+			return ( 'desc' === $order ? -$cmp : $cmp ) ?: strcasecmp( $a['name'], $b['name'] );
+		} );
+		?>
+		<div class="wrap">
+			<h1 class="wp-heading-inline"><?php esc_html_e( 'Plugins', 'stuh' ); ?></h1>
+			<a class="page-title-action" href="<?php echo esc_url( add_query_arg( 'stuh_install', '1', $inventory_url ) ); ?>"><?php esc_html_e( 'Install Plugin', 'stuh' ); ?></a>
+			<?php if ( $policy_saved ) : ?>
+				<div class="notice notice-success is-dismissible"><p><?php esc_html_e( 'Plugin policy saved.', 'stuh' ); ?></p></div>
+			<?php endif; ?>
+			<p><?php echo esc_html( sprintf(
+				/* translators: %1$s: number of sites that reported a plugin inventory, %2$s: total number of registered sites. */
+				__( 'Plugin inventories reported by %1$s of %2$s client sites. Not Installed only counts sites that reported an inventory.', 'stuh' ),
+				number_format_i18n( $reports ),
+				number_format_i18n( count( $clients ) )
+			) ); ?></p>
+			<?php if ( ! $plugins ) : ?>
+				<p><?php esc_html_e( 'No client plugins reported yet.', 'stuh' ); ?></p>
+			<?php else : ?>
+			<table class="widefat striped">
+				<thead>
+					<tr>
+						<?php foreach ( $columns as $column => $label ) : ?>
+						<?php
+						$active_sort = $column === $orderby;
+						$sort_url    = add_query_arg( [
+							'orderby' => $column,
+							'order'   => $active_sort ? ( 'asc' === $order ? 'desc' : 'asc' ) : ( in_array( $column, [ 'name', 'policy' ], true ) ? 'asc' : 'desc' ),
+						], $inventory_url );
+						?>
+						<th scope="col"<?php if ( $active_sort ) : ?> aria-sort="<?php echo 'asc' === $order ? 'ascending' : 'descending'; ?>"<?php endif; ?>>
+							<a href="<?php echo esc_url( $sort_url ); ?>">
+								<?php echo esc_html( $label ); ?>
+								<?php if ( $active_sort ) : ?>
+									<span class="dashicons dashicons-arrow-<?php echo 'asc' === $order ? 'up' : 'down'; ?>" aria-hidden="true"></span>
+								<?php endif; ?>
+							</a>
+						</th>
+						<?php endforeach; ?>
+					</tr>
+				</thead>
+				<tbody>
+					<?php foreach ( $plugins as $file => $plugin ) : ?>
+					<tr>
+						<th scope="row">
+							<strong><a href="<?php echo esc_url( self::plugin_details_url( (string) $file ) ); ?>"><?php echo esc_html( $plugin['name'] ); ?></a></strong>
+						</th>
+						<?php foreach ( [ 'installed', 'activated', 'deactivated', 'not_installed' ] as $column ) : ?>
+							<td><?php echo esc_html( number_format_i18n( $plugin[ $column ] ) ); ?></td>
+						<?php endforeach; ?>
+						<td><?php echo esc_html( $policy_labels[ $plugin['policy'] ] ); ?></td>
+					</tr>
+					<?php endforeach; ?>
+				</tbody>
+			</table>
+			<?php endif; ?>
+		</div>
+		<?php
 	}
 
 	// --------------------------------------------------------
