@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.10.3
+ * Version: 0.10.4
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -6615,15 +6615,18 @@ class STUH_Plugin {
 		<?php
 	}
 
-	private function render_plugin_install_page( array $clients, array $telemetry, string $inventory_url ): void {
-		$catalogue = $this->rest_plugin_catalogue();
+	private function render_plugin_install_page( array $clients, array $telemetry, string $inventory_url, $catalogue, ?array $target = null ): void {
 		?>
 		<div class="wrap">
-			<h1><?php esc_html_e( 'Install a Plugin', 'stuh' ); ?></h1>
+			<h1><?php echo null === $target ? esc_html__( 'Install a Plugin', 'stuh' ) : esc_html( sprintf( __( 'Install %s', 'stuh' ), $target['name'] ) ); ?></h1>
 			<p><a href="<?php echo esc_url( $inventory_url ); ?>"><?php esc_html_e( 'Back to Plugins', 'stuh' ); ?></a></p>
 			<p><?php esc_html_e( 'Installs plugins without activating them. Only compatible client sites can be selected.', 'stuh' ); ?></p>
 			<?php self::plugin_management_form_start(); ?>
 			<input type="hidden" name="operation" value="install">
+			<?php if ( null !== $target ) : ?>
+				<input type="hidden" name="source" value="<?php echo esc_attr( $target['source'] ); ?>">
+				<input type="hidden" name="slug" value="<?php echo esc_attr( $target['slug'] ); ?>">
+			<?php else : ?>
 			<p>
 				<label for="stuh-plugin-source"><?php esc_html_e( 'Source', 'stuh' ); ?></label>
 				<select id="stuh-plugin-source" name="source">
@@ -6648,8 +6651,15 @@ class STUH_Plugin {
 					</select>
 				<?php endif; ?>
 			</p>
+			<?php endif; ?>
 			<fieldset>
 				<legend><?php esc_html_e( 'Client sites', 'stuh' ); ?></legend>
+				<?php if ( null !== $target && $clients ) : ?>
+					<label><input type="checkbox" class="stuh-select-all" disabled> <?php esc_html_e( 'Select all compatible sites', 'stuh' ); ?></label>
+				<?php endif; ?>
+				<?php if ( ! $clients ) : ?>
+					<p><?php esc_html_e( 'No client sites match this installation selection.', 'stuh' ); ?></p>
+				<?php endif; ?>
 				<ul>
 					<?php foreach ( $clients as $client ) : ?>
 						<?php
@@ -6701,17 +6711,26 @@ class STUH_Plugin {
 		$reports       = 0;
 		$inventory_url = admin_url( 'admin.php?page=stuh-plugins' );
 		$plugin_file   = isset( $_GET['stuh_plugin'] ) && is_string( $_GET['stuh_plugin'] ) ? wp_unslash( $_GET['stuh_plugin'] ) : '';
-		if ( isset( $_GET['stuh_install'] ) ) {
-			$this->render_plugin_install_page( $clients, $telemetry, $inventory_url );
+		$install       = isset( $_GET['stuh_install'] );
+		$catalogue     = $this->rest_plugin_catalogue();
+		if ( $install && ! isset( $_GET['stuh_plugin'] ) ) {
+			$this->render_plugin_install_page( $clients, $telemetry, $inventory_url, $catalogue );
 			return;
 		}
 
-		$catalogue = $this->rest_plugin_catalogue();
 		$icons     = [];
+		$sources   = [];
 		if ( ! is_wp_error( $catalogue ) ) {
 			foreach ( $catalogue->get_data()['items'] as $entry ) {
-				if ( is_string( $entry['main_file'] ?? null ) && ! empty( $entry['icon'] ) ) {
-					$icons[ $entry['main_file'] ] = $entry['icon'];
+				$file = $entry['main_file'] ?? null;
+				if ( ! is_string( $file ) ) {
+					continue;
+				}
+				if ( ! empty( $entry['icon'] ) ) {
+					$icons[ $file ] = $entry['icon'];
+				}
+				if ( ! empty( $entry['released'] ) && is_string( $entry['slug'] ?? null ) && preg_match( '/\A[a-z0-9][a-z0-9-]{0,99}\z/', $entry['slug'] ) ) {
+					$sources[ $file ] = [ 'source' => 'catalogue', 'slug' => $entry['slug'] ];
 				}
 			}
 		}
@@ -6724,6 +6743,7 @@ class STUH_Plugin {
 			$plugins[ $file ] = [ 'sites' => [] ];
 		}
 
+		$reporting_clients = [];
 		foreach ( $clients as $client ) {
 			$id    = (string) $client['id'];
 			$data  = (array) ( $telemetry[ $id ]['data'] ?? [] );
@@ -6732,6 +6752,7 @@ class STUH_Plugin {
 				continue;
 			}
 			++$reports;
+			$reporting_clients[ $id ] = $client;
 			$actions = self::client_plugin_action_status( $client, $data );
 			foreach ( $items as $item ) {
 				$file = is_array( $item ) ? ( $item['file'] ?? null ) : null;
@@ -6745,6 +6766,9 @@ class STUH_Plugin {
 				$slug = $item['source']['slug'] ?? null;
 				if ( 'wordpress-org' === ( $item['source']['type'] ?? null ) && is_string( $slug ) && preg_match( '/\A[a-z0-9][a-z0-9-]*\z/', $slug ) ) {
 					$plugins[ $file ]['wp_slug'] ??= $slug;
+					if ( strlen( $slug ) <= 100 ) {
+						$sources[ $file ] ??= [ 'source' => 'wordpress.org', 'slug' => $slug ];
+					}
 				}
 				$plugins[ $file ]['sites'][ $id ] = [
 					'label'   => self::client_url_label( (string) ( $client['site_url'] ?? '' ) ),
@@ -6753,6 +6777,22 @@ class STUH_Plugin {
 					'actions' => $actions,
 				];
 			}
+		}
+
+		if ( $install ) {
+			$plugin = $plugins[ $plugin_file ] ?? null;
+			$source = $sources[ $plugin_file ] ?? null;
+			if ( null === $plugin || null === $source ) {
+				wp_die( esc_html__( 'No supported installation source could be identified for this plugin.', 'stuh' ) );
+			}
+			$this->render_plugin_install_page(
+				array_diff_key( $reporting_clients, $plugin['sites'] ),
+				$telemetry,
+				$inventory_url,
+				$catalogue,
+				$source + [ 'name' => $plugin['name'] ?? basename( $plugin_file, '.php' ) ]
+			);
+			return;
 		}
 
 		if ( isset( $_GET['stuh_plugin'] ) ) {
@@ -6923,9 +6963,10 @@ class STUH_Plugin {
 							<?php self::render_inventory_plugin_icon( $icons[ $file ] ?? '', $plugin['wp_slug'] ); ?>
 							<strong><a href="<?php echo esc_url( self::plugin_details_url( (string) $file ) ); ?>"><?php echo esc_html( $plugin['name'] ); ?></a></strong>
 						</th>
-						<?php foreach ( [ 'installed', 'activated', 'deactivated', 'not_installed' ] as $column ) : ?>
+						<?php foreach ( [ 'installed', 'activated', 'deactivated' ] as $column ) : ?>
 							<td><?php echo esc_html( number_format_i18n( $plugin[ $column ] ) ); ?></td>
 						<?php endforeach; ?>
+						<td><?php if ( $plugin['not_installed'] > 0 && isset( $sources[ $file ] ) ) : ?><a href="<?php echo esc_url( add_query_arg( 'stuh_install', '1', self::plugin_details_url( (string) $file ) ) ); ?>" aria-label="<?php echo esc_attr( sprintf( __( 'Install %1$s on sites where it is missing (%2$s)', 'stuh' ), $plugin['name'], number_format_i18n( $plugin['not_installed'] ) ) ); ?>"><?php echo esc_html( number_format_i18n( $plugin['not_installed'] ) ); ?></a><?php else : ?><?php echo esc_html( number_format_i18n( $plugin['not_installed'] ) ); ?><?php endif; ?></td>
 						<td><?php echo esc_html( $policy_labels[ $plugin['policy'] ] ); ?></td>
 					</tr>
 					<?php endforeach; ?>

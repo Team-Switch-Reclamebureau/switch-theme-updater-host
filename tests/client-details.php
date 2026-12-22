@@ -537,6 +537,24 @@ $xpath = view_xpath( $render_plugins( $query ) );
 expect_view( 1 === $xpath->query( '//tr[th/a[contains(@href,"client_id=site-2")] and td[text()="2.11.9"] and td[text()="Update Switch Theme Updater to 2.12.0 or later."] and not(.//input)]' )->length, 'Outdated clients remain visible with an upgrade instruction but are not selectable' );
 $install_xpath = view_xpath( $render_plugins( [ 'stuh_install' => '1' ] ) );
 expect_view( 1 === $install_xpath->query( '//li[contains(.,"Updater 2.11.9") and .//input[@value="site-2" and @disabled]]' )->length && 1 === $install_xpath->query( '//input[@value="site-1" and not(@disabled)]' )->length, 'Install lists unsupported clients without allowing them to be selected' );
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data']['packages']['plugins'][] = [
+	'file' => 'switch-media-library/switch-media-library.php', 'name' => 'Media Library',
+];
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data']['packages']['plugins'][] = [
+	'file' => 'akismet/akismet.php', 'name' => 'Akismet', 'source' => [ 'type' => 'wordpress-org', 'slug' => 'akismet' ],
+];
+$list_xpath = view_xpath( $render_plugins() );
+foreach ( [ [ 'Media Library', 'catalogue', 'switch-media-library' ], [ 'Akismet', 'wordpress.org', 'akismet' ] ] as [ $name, $source, $slug ] ) {
+	$count_link = $list_xpath->query( '//tr[th//a[text()="' . $name . '"]]/td[4]/a[text()="2"]' )->item( 0 );
+	expect_view( null !== $count_link, 'Installable plugin counts link to the install screen' );
+	parse_str( parse_url( $count_link->getAttribute( 'href' ), PHP_URL_QUERY ), $install_query );
+	$target_xpath = view_xpath( $render_plugins( $install_query ) );
+	expect_view( 1 === $target_xpath->query( '//input[@name="source" and @value="' . $source . '"]' )->length && 1 === $target_xpath->query( '//input[@name="slug" and @value="' . $slug . '"]' )->length, 'Missing-sites install preselects the exact source and slug' );
+	expect_view( 2 === $target_xpath->query( '//input[@name="client_ids[]"]' )->length && 0 === $target_xpath->query( '//input[@value="site-1" or @value="site-4" or @checked]' )->length, 'Only reporting sites missing the plugin appear and none are selected automatically' );
+}
+expect_view( 0 === $list_xpath->query( '//tr[th//a[text()="Shared & Co"]]/td[4]/a' )->length, 'Counts without supported sources stay plain text' );
+array_pop( $GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data']['packages']['plugins'] );
+array_pop( $GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data']['packages']['plugins'] );
 unset( $GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-2']['data']['runtime'] );
 $xpath = view_xpath( $render_plugins( $query ) );
 expect_view( 1 === $xpath->query( '//tr[th/a[contains(@href,"client_id=site-2")] and td[text()="Not reported"] and td[contains(text(),"Refresh client diagnostics")] and not(.//input)]' )->length, 'An unknown client version is shown and excluded from selection' );

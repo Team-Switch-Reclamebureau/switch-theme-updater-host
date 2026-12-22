@@ -74,6 +74,9 @@ Click a plugin to see its file path, the sites where it is installed, its versio
 and activation status on each site, and links to the sites' **Plugins & Themes** tabs.
 **Not Installed** only counts sites that reported a plugin inventory; sites
 without one are shown as missing from the reporting coverage above the table.
+For plugins available from a released host catalogue entry or WordPress.org,
+click the **Not Installed** count to open a prefilled install screen for the
+reporting sites missing that plugin. Select the compatible sites to install on.
 
 Set **Plugin policy** on a plugin's details page. The inventory shows one
 policy per plugin across all client sites:

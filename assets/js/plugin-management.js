@@ -30,6 +30,7 @@ document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 
 	buttons.forEach(button => { button.disabled = !sites.length; });
 	if (selectAll) {
+		selectAll.disabled = !sites.length;
 		selectAll.addEventListener('change', function () {
 			sites.forEach(site => { site.checked = selectAll.checked; });
 		});
@@ -69,7 +70,7 @@ document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 		if (!verifyOnly && fields.get('operation') === 'uninstall' && !window.confirm(strings.uninstall)) {
 			return;
 		}
-		if (fields.get('source') === 'catalogue') {
+		if (catalogueSlug && fields.get('source') === 'catalogue') {
 			fields.set('slug', catalogueSlug.value);
 		}
 
