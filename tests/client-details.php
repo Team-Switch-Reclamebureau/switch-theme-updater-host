@@ -91,9 +91,7 @@ function check_admin_referer( $action ) {
 }
 function wp_safe_redirect( $url ) { throw new ViewRedirect( $url ); }
 function check_ajax_referer( $action ) {
-	if ( 'stuh_manage_client_plugin' !== $action || 'test-nonce' !== ( $_POST['_ajax_nonce'] ?? '' ) ) {
-		wp_send_json_error( [ 'message' => 'Invalid nonce' ], 403 );
-	}
+	return 'stuh_manage_client_plugin' === $action && 'test-nonce' === ( $_POST['_ajax_nonce'] ?? '' );
 }
 function wp_send_json_error( $data, $status ) { throw new ViewAjaxResponse( false, $data, $status ); }
 function wp_send_json_success( $data ) { throw new ViewAjaxResponse( true, $data, 200 ); }
@@ -101,6 +99,10 @@ function trailingslashit( $url ) { return rtrim( $url, '/' ) . '/'; }
 function wp_safe_remote_post( $url, $args ) {
 	$GLOBALS['plugin_requests'][] = [ $url, $args ];
 	return $GLOBALS['plugin_response'];
+}
+function wp_safe_remote_get( $url, $args ) {
+	$GLOBALS['inventory_requests'][] = [ $url, $args ];
+	return $GLOBALS['inventory_response'];
 }
 function wp_remote_retrieve_response_code( $response ) { return $response['status']; }
 function wp_remote_retrieve_body( $response ) { return json_encode( $response['body'] ); }
@@ -570,7 +572,8 @@ $GLOBALS['plugin_response'] = [ 'status' => 404, 'body' => [ 'code' => 'rest_no_
 expect_view( str_contains( $manage_plugin( [ 'operation' => 'uninstall' ] )->data['message'], 'Update Switch Theme Updater' ), 'Older clients give an actionable error' );
 $GLOBALS['plugin_response'] = [ 'status' => 200, 'body' => [ 'operation' => 'deactivate', 'file' => $shared['file'], 'plugins' => [ $shared ] ] ];
 $before = STUH_Plugin::get_telemetry();
-expect_view( ! $manage_plugin( [ 'operation' => 'deactivate' ] )->success && $before === STUH_Plugin::get_telemetry(), 'Unconfirmed mutations do not rewrite inventory' );
+$unconfirmed = $manage_plugin( [ 'operation' => 'deactivate' ] );
+expect_view( ! $unconfirmed->success && true === $unconfirmed->data['verify'] && $before === STUH_Plugin::get_telemetry(), 'An ambiguous action requests verification without rewriting inventory' );
 $inactive = array_replace( $shared, [ 'active' => false ] );
 $GLOBALS['plugin_response']['body']['plugins'] = [ $inactive ];
 expect_view( $manage_plugin( [ 'operation' => 'deactivate' ] )->success, 'A confirmed plugin mutation succeeds' );
@@ -581,6 +584,22 @@ expect_view( 'https://first.example/wp-json/stu-client/v1/plugins/manage' === $u
 $GLOBALS['plugin_response']['body'] = [ 'operation' => 'install', 'file' => $inactive['file'], 'plugins' => [ $inactive ] ];
 expect_view( $manage_plugin( [ 'operation' => 'install', 'source' => 'catalogue', 'slug' => 'shared' ] )->success, 'Install works by catalogue slug without depending on an installed file' );
 expect_view( [ 'operation' => 'install', 'source' => 'catalogue', 'slug' => 'shared' ] === end( $GLOBALS['plugin_requests'] )[1]['body'], 'The host sends the selected source and slug, not a package URL' );
+
+$requests_before_check = count( $GLOBALS['plugin_requests'] );
+$GLOBALS['inventory_response'] = [ 'status' => 200, 'body' => [ 'plugins' => [ $shared ] ] ];
+$live = $manage_plugin( [ 'operation' => 'deactivate', 'verify' => '1' ] );
+expect_view( $live->success && str_contains( $live->data['message'], 'installed and active' ), 'Verification reports observed state even when it contradicts the requested action' );
+expect_view( [ $shared ] === STUH_Plugin::get_telemetry()['site-1']['data']['packages']['plugins'], 'Verification stores the live inventory' );
+[ $url, $request ] = end( $GLOBALS['inventory_requests'] );
+expect_view( 'https://first.example/wp-json/stu-client/v1/plugins/inventory' === $url && true === $request['sslverify'] && 0 === $request['redirection'] && $requests_before_check === count( $GLOBALS['plugin_requests'] ), 'Verification uses a separate read-only request and never repeats the mutation' );
+$GLOBALS['inventory_response']['body']['plugins'] = [ [ 'unexpected' => 'row' ] ];
+expect_view( ! $manage_plugin( [ 'operation' => 'uninstall', 'verify' => '1' ] )->success, 'Malformed inventory cannot be mistaken for an uninstall' );
+$GLOBALS['inventory_response']['body']['plugins'] = [];
+$live = $manage_plugin( [ 'operation' => 'uninstall', 'verify' => '1' ] );
+expect_view( $live->success && str_contains( $live->data['message'], 'is not installed' ), 'A valid empty inventory confirms absence' );
+$live = $manage_plugin( [ 'operation' => 'uninstall', 'verify' => '1' ] );
+expect_view( $live->success && str_contains( $live->data['message'], 'is not installed' ), 'Verification still works after the plugin disappears from the saved inventory' );
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data']['packages']['plugins'] = [ $shared ];
 
 $GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data']['packages']['plugins'][] = [
 	'file' => 'different.php', 'name' => $shared['name'], 'active' => false,

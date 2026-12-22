@@ -1,5 +1,5 @@
 document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
-	const submit = form.querySelector('button[type="submit"]');
+	const buttons = form.querySelectorAll('button[type="submit"]');
 	const sites = Array.from(form.querySelectorAll('[name="client_ids[]"]:enabled'));
 	const progress = form.querySelector('.stuh-plugin-progress');
 	const results = form.querySelector('.stuh-plugin-results');
@@ -10,7 +10,7 @@ document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 	const strings = stuhPluginManagement;
 	let busy = false;
 
-	submit.disabled = !sites.length;
+	buttons.forEach(button => { button.disabled = !sites.length; });
 	if (selectAll) {
 		selectAll.addEventListener('change', function () {
 			sites.forEach(site => { site.checked = selectAll.checked; });
@@ -47,14 +47,16 @@ document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 		}
 		const fields = new URLSearchParams(new FormData(form));
 		fields.delete('client_ids[]');
-		if (fields.get('operation') === 'uninstall' && !window.confirm(strings.uninstall)) {
+		const verifyOnly = event.submitter?.value === 'verify';
+		if (!verifyOnly && fields.get('operation') === 'uninstall' && !window.confirm(strings.uninstall)) {
 			return;
 		}
 		if (fields.get('source') === 'catalogue') {
 			fields.set('slug', catalogueSlug.value);
 		}
 
-		busy = submit.disabled = true;
+		busy = true;
+		buttons.forEach(button => { button.disabled = true; });
 		results.replaceChildren();
 		progress.textContent = strings.progress;
 		try {
@@ -64,18 +66,35 @@ document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 				const result = document.createElement('li');
 				result.textContent = `${site.dataset.site}: ${strings.progress}`;
 				results.append(result);
-				let data;
-				try {
-					const response = await fetch(form.action, { method: 'POST', body: fields, credentials: 'same-origin' });
-					data = await response.json();
-				} catch {
-					// The operation may have run even if its response was lost.
+				const request = async function (verify) {
+					const body = new URLSearchParams(fields);
+					if (verify) {
+						body.set('verify', '1');
+					}
+					try {
+						const response = await fetch(form.action, { method: 'POST', body, credentials: 'same-origin' });
+						const data = await response.json();
+						return typeof data?.data?.message === 'string' ? data.data : null;
+					} catch {
+						return null;
+					}
+				};
+				const action = verifyOnly ? null : await request(false);
+				if (!action || action.verify) {
+					result.textContent = `${site.dataset.site}: ${strings.verifying}`;
+					const checked = await request(true);
+					result.textContent = `${site.dataset.site}: ${checked?.message || strings.failed}`;
+					if (action?.message) {
+						result.textContent += ` (${action.message})`;
+					}
+				} else {
+					result.textContent = `${site.dataset.site}: ${action.message}`;
 				}
-				result.textContent = `${site.dataset.site}: ${data?.data?.message || strings.failed}`;
 			}
 			progress.textContent = strings.done;
 		} finally {
-			busy = submit.disabled = false;
+			busy = false;
+			buttons.forEach(button => { button.disabled = false; });
 		}
 	});
 });

@@ -95,6 +95,11 @@ On a plugin's details page, select one or more sites and choose **Activate**,
 after deactivation and can permanently delete plugin data. Use **Install Plugin**
 on the inventory page to install without activating, from WordPress.org by slug
 or from a released entry in the host catalogue. Each site reports its own result.
+If an action response is lost or inconclusive, the host automatically checks
+the client's live plugin inventory without repeating the action. **Check live
+status** runs the same check without sending an action. This reports the state
+at the time of the check, not whether an earlier request caused it. Update both
+the host and client plugins to use live verification.
 
 Plugin details and the install screen show each site's reported Switch Theme
 Updater version and why actions are unavailable. Sites below **2.12.0** or

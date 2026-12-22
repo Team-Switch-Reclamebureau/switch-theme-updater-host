@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.10.0
+ * Version: 0.10.1
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -2929,8 +2929,9 @@ class STUH_Plugin {
 					'select'    => __( 'Select at least one client site.', 'stuh' ),
 					'uninstall' => __( 'Permanently uninstall this plugin from the selected sites? It may delete plugin data.', 'stuh' ),
 					'progress'  => __( 'Working…', 'stuh' ),
-					'failed'    => __( 'The result could not be confirmed. Refresh the inventory before retrying.', 'stuh' ),
-					'done'      => __( 'Finished. Review each site’s result, then reload the inventory for current status.', 'stuh' ),
+					'failed'    => __( 'The host did not return a readable verification response. No action was retried.', 'stuh' ),
+					'verifying' => __( 'Checking live plugin status…', 'stuh' ),
+					'done'      => __( 'Finished. Results are shown for each site below.', 'stuh' ),
 				] );
 			}
 		} );
@@ -6426,7 +6427,9 @@ class STUH_Plugin {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( [ 'message' => __( 'Insufficient permissions.', 'stuh' ) ], 403 );
 		}
-		check_ajax_referer( 'stuh_manage_client_plugin' );
+		if ( ! check_ajax_referer( 'stuh_manage_client_plugin', false, false ) ) {
+			wp_send_json_error( [ 'message' => __( 'Your session expired. Reload this page before sending another action.', 'stuh' ) ], 403 );
+		}
 
 		$input = static fn( string $key ): string => is_string( $_POST[ $key ] ?? null ) ? wp_unslash( $_POST[ $key ] ) : '';
 		$id    = $input( 'client_id' );
@@ -6444,6 +6447,7 @@ class STUH_Plugin {
 		$operation = $input( 'operation' );
 		$payload   = [ 'operation' => $operation ];
 		$file      = $input( 'file' );
+		$verify    = '1' === $input( 'verify' );
 		if ( 'install' === $operation ) {
 			$source = $input( 'source' );
 			$slug   = $input( 'slug' );
@@ -6454,10 +6458,15 @@ class STUH_Plugin {
 		} else {
 			$items = $data['packages']['plugins'] ?? [];
 			if ( ! in_array( $operation, [ 'activate', 'deactivate', 'uninstall' ], true ) || '' === $file ||
-				self::is_protected_client_plugin( $file ) || ! is_array( $items ) || ! in_array( $file, array_column( $items, 'file' ), true ) ) {
+				self::is_protected_client_plugin( $file ) || ( ! $verify && ( ! is_array( $items ) || ! in_array( $file, array_column( $items, 'file' ), true ) ) ) ) {
 				wp_send_json_error( [ 'message' => __( 'Select a reported plugin that can be managed on this site.', 'stuh' ) ], 400 );
 			}
 			$payload['file'] = $file;
+		}
+
+		if ( $verify ) {
+			$this->verify_client_plugin_action( $client, $payload );
+			return;
 		}
 
 		$response = wp_safe_remote_post(
@@ -6471,7 +6480,7 @@ class STUH_Plugin {
 			]
 		);
 		if ( is_wp_error( $response ) ) {
-			wp_send_json_error( [ 'message' => sprintf( __( 'Could not confirm the result from the client: %s', 'stuh' ), $response->get_error_message() ) ], 502 );
+			wp_send_json_error( [ 'verify' => true, 'message' => $response->get_error_message() ], 502 );
 		}
 
 		$status = wp_remote_retrieve_response_code( $response );
@@ -6481,25 +6490,28 @@ class STUH_Plugin {
 				'rest_no_route' => __( 'Update Switch Theme Updater on this client to use remote plugin management.', 'stuh' ),
 				default => is_string( $body['message'] ?? null ) ? $body['message'] : sprintf( __( 'The client returned HTTP %d.', 'stuh' ), $status ),
 			};
-			wp_send_json_error( [ 'message' => $message ], 502 );
+			wp_send_json_error( [ 'verify' => $status >= 500 || ! is_string( $body['code'] ?? null ), 'message' => $message ], 502 );
 		}
 
 		$reported_file = $body['file'] ?? null;
 		$plugins       = $body['plugins'] ?? null;
 		if ( ( $body['operation'] ?? null ) !== $operation || ! is_string( $reported_file ) || '' === $reported_file ||
 			( 'install' !== $operation && $reported_file !== $file ) || ! is_array( $plugins ) || ! array_is_list( $plugins ) ) {
-			wp_send_json_error( [ 'message' => __( 'The client returned an invalid response. Refresh the inventory before retrying.', 'stuh' ) ], 502 );
+			wp_send_json_error( [ 'verify' => true, 'message' => __( 'The client returned an invalid action response.', 'stuh' ) ], 502 );
 		}
 
-		$active_by_file = array_column( $plugins, 'active', 'file' );
+		$active_by_file = self::plugin_activation_by_file( $plugins );
+		if ( null === $active_by_file ) {
+			wp_send_json_error( [ 'verify' => true, 'message' => __( 'The client returned an invalid plugin inventory.', 'stuh' ) ], 502 );
+		}
 		$confirmed      = match ( $operation ) {
 			'install'    => false === ( $active_by_file[ $reported_file ] ?? null ),
 			'activate'   => true === ( $active_by_file[ $file ] ?? null ),
 			'deactivate' => false === ( $active_by_file[ $file ] ?? null ),
-			'uninstall'  => ! in_array( $file, array_column( $plugins, 'file' ), true ),
+			'uninstall'  => ! isset( $active_by_file[ $file ] ),
 		};
 		if ( ! $confirmed ) {
-			wp_send_json_error( [ 'message' => __( 'The client inventory did not confirm the requested change. Refresh the inventory before retrying.', 'stuh' ) ], 502 );
+			wp_send_json_error( [ 'verify' => true, 'message' => __( 'The action response did not confirm the requested state.', 'stuh' ) ], 502 );
 		}
 
 		$telemetry = self::get_telemetry();
@@ -6508,6 +6520,81 @@ class STUH_Plugin {
 			wp_send_json_error( [ 'message' => __( 'The operation succeeded, but the updated inventory could not be saved.', 'stuh' ) ], 500 );
 		}
 		wp_send_json_success( [ 'message' => sprintf( __( 'Completed: %s', 'stuh' ), $reported_file ) ] );
+	}
+
+	private static function plugin_activation_by_file( $plugins ): ?array {
+		if ( ! is_array( $plugins ) || ! array_is_list( $plugins ) ) {
+			return null;
+		}
+		$active_by_file = [];
+		foreach ( $plugins as $plugin ) {
+			$file = $plugin['file'] ?? null;
+			if ( ! is_string( $file ) || '' === $file || ! is_bool( $plugin['active'] ?? null ) || isset( $active_by_file[ $file ] ) ) {
+				return null;
+			}
+			$active_by_file[ $file ] = $plugin['active'];
+		}
+		return $active_by_file;
+	}
+
+	private function verify_client_plugin_action( array $client, array $payload ): void {
+		$response = wp_safe_remote_get(
+			trailingslashit( $client['site_url'] ) . 'wp-json/stu-client/v1/plugins/inventory',
+			[
+				'headers'     => [ 'X-STU-Key' => $client['api_key'], 'Cache-Control' => 'no-cache' ],
+				'sslverify'   => true,
+				'redirection' => 0,
+				'timeout'     => 15,
+			]
+		);
+		if ( is_wp_error( $response ) ) {
+			wp_send_json_error( [ 'message' => sprintf( __( 'Live status check failed: %s. No action was retried.', 'stuh' ), $response->get_error_message() ) ], 502 );
+		}
+		$status = (int) wp_remote_retrieve_response_code( $response );
+		$body   = json_decode( wp_remote_retrieve_body( $response ), true );
+		if ( 200 !== $status ) {
+			$message = 'rest_no_route' === ( $body['code'] ?? '' )
+				? __( 'This client needs the updater version that supports live plugin verification. No action was retried.', 'stuh' )
+				: sprintf( __( 'Live status check failed (client HTTP %d). No action was retried.', 'stuh' ), $status );
+			wp_send_json_error( [ 'message' => $message ], 502 );
+		}
+		$plugins = $body['plugins'] ?? null;
+		$active  = self::plugin_activation_by_file( $plugins );
+		if ( null === $active ) {
+			wp_send_json_error( [ 'message' => __( 'The client did not return a valid live plugin inventory. No action was retried.', 'stuh' ) ], 502 );
+		}
+
+		$file = $payload['file'] ?? '';
+		if ( 'install' === $payload['operation'] ) {
+			if ( 'catalogue' === $payload['source'] ) {
+				$catalogue = $this->rest_plugin_catalogue();
+				foreach ( is_wp_error( $catalogue ) ? [] : $catalogue->get_data()['items'] as $entry ) {
+					if ( $payload['slug'] === ( $entry['slug'] ?? null ) && is_string( $entry['main_file'] ?? null ) ) {
+						$file = $entry['main_file'];
+						break;
+					}
+				}
+			} else {
+				$matches = array_filter( array_keys( $active ), static fn( $path ): bool => str_starts_with( (string) $path, $payload['slug'] . '/' ) || $path === $payload['slug'] . '.php' );
+				if ( 1 === count( $matches ) ) {
+					$file = reset( $matches );
+				}
+			}
+		}
+
+		$message = match ( $active[ $file ] ?? null ) {
+			true    => sprintf( __( 'Live status: %s is installed and active.', 'stuh' ), $file ),
+			false   => sprintf( __( 'Live status: %s is installed and inactive.', 'stuh' ), $file ),
+			default => '' === $file
+				? __( 'Live inventory received, but the installed plugin file could not be identified from the installation slug.', 'stuh' )
+				: sprintf( __( 'Live status: %s is not installed.', 'stuh' ), $file ),
+		};
+		$telemetry = self::get_telemetry();
+		$telemetry[ $client['id'] ]['data']['packages']['plugins'] = $plugins;
+		if ( ! self::save_telemetry( $telemetry ) ) {
+			$message .= ' ' . __( 'The updated inventory could not be saved on the host.', 'stuh' );
+		}
+		wp_send_json_success( [ 'message' => $message ] );
 	}
 
 	private static function plugin_management_form_start(): void {
@@ -6521,6 +6608,7 @@ class STUH_Plugin {
 
 	private static function plugin_management_form_end(): void {
 		?>
+			<p><button class="button" type="submit" value="verify" disabled><?php esc_html_e( 'Check live status', 'stuh' ); ?></button></p>
 			<p role="status" class="stuh-plugin-progress"></p>
 			<ul class="stuh-plugin-results" aria-live="polite"></ul>
 		</form>
