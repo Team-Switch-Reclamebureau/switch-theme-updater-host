@@ -83,7 +83,7 @@ function remove_query_arg( $key, $url ) {
 function wp_parse_url( $url, $component = -1 ) { return parse_url( $url, $component ); }
 function wp_parse_args( $args, $defaults ) { return array_merge( $defaults, $args ); }
 function wp_json_encode( $value, $flags = 0 ) { return json_encode( $value, $flags ); }
-function wp_nonce_field( $action ) { echo '<input type="hidden" name="_wpnonce" value="test-nonce">'; }
+function wp_nonce_field( $action, $name = '_wpnonce' ) { echo '<input type="hidden" name="' . esc_attr( $name ) . '" value="test-nonce">'; }
 function check_admin_referer( $action ) {
 	if ( 'test-nonce' !== ( $_POST['_wpnonce'] ?? '' ) ) {
 		wp_die( 'Invalid nonce' );
@@ -323,6 +323,22 @@ foreach ( [ 'toggle_client', 'delete_client', 'refresh_client_diagnostics', 'che
 	expect_view( $xpath->query( '//form/input[@name="stuh_action" and @value="' . $action . '"]' )->length > 0, 'Action available: ' . $action );
 }
 expect_view( 0 === $xpath->query( '//form[not(input[@name="_wpnonce"])]' )->length, 'Every action form has a nonce' );
+$saved_query = $_GET;
+$_GET['client_tab'] = 'packages';
+$client_data = &$GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data'];
+$client_data['runtime']['updater'] = '2.12.0';
+$client_data['packages']['plugins'][] = [ 'name' => 'Inactive Plugin', 'file' => 'inactive.php', 'active' => false ];
+$client_data['packages']['plugins'][] = [ 'name' => 'Protected Updater', 'file' => 'switch-theme-updater/switch-theme-updater.php', 'active' => true ];
+$actions_xpath = view_xpath( render_view() );
+foreach ( [ 'test/test.php' => 'deactivate', 'inactive.php' => 'uninstall' ] as $file => $operation ) {
+	expect_view( 1 === $actions_xpath->query( '//table[contains(@class,"--plugins")]//form[input[@name="_ajax_nonce"] and input[@name="client_id" and @value="site-1"] and input[@name="file" and @value="' . $file . '"] and input[@name="operation" and @value="' . $operation . '"]]' )->length, 'Client details offer the appropriate remote action for the exact plugin file' );
+}
+expect_view( 0 === $actions_xpath->query( '//table[contains(@class,"--themes")]//form | //tr[td/strong[text()="Protected Updater"]]//form | //form//form' )->length, 'Themes and protected plugins have no remote actions, and forms are not nested' );
+expect_view( ! str_contains( $list, 'stuh_manage_client_plugin' ) && ! str_contains( $details['packages'], 'stuh_manage_client_plugin' ), 'List dialogs and clients with no reported updater version offer no action forms' );
+array_pop( $client_data['packages']['plugins'] );
+array_pop( $client_data['packages']['plugins'] );
+unset( $client_data['runtime']['updater'], $client_data );
+$_GET = $saved_query;
 $back = $xpath->query( '//a[contains(text(),"Back to Client Sites")]' )->item( 0 )->getAttribute( 'href' );
 expect_view( ! str_contains( $back, 'client_id' ) && str_contains( $back, 'stuh_search=webshop' ) && str_contains( $back, 'stuh_status=enabled' ), 'Back link preserves list filters, not detail selection' );
 expect_view( 1 === $xpath->query( '//form[@enctype="multipart/form-data" and input[@name="stuh_action" and @value="import_gravity_forms"] and input[@name="client_id" and @value="site-1"] and input[@name="_wpnonce"]]//input[@type="file" and @name="gravity_forms_file" and @accept=".json,application/json"]' )->length, 'Client details offer a nonce-protected JSON upload tied to the selected client' );

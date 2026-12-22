@@ -44,6 +44,8 @@ details page. Five tabs organize its contents:
 - **Overview**: website/access, health/updates, hosting/contacts and WordPress settings.
 - **Plugins & Themes**: active theme and separate inventory tables showing themes
   first, then plugins, including identifiers, versions and active status.
+  On compatible sites, deactivate active plugins or uninstall inactive plugins
+  from their rows. Uninstall requires confirmation and can delete plugin data.
 - **Forms**: monthly Gravity Forms history and historical JSON uploads. The table
   combines both sources using the highest count per form/month. Imported winning
   counts are italicized; equal counts use normal client-reported styling. Missing

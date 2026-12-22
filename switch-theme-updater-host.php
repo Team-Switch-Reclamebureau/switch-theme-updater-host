@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.10.4
+ * Version: 0.10.5
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -2921,8 +2921,8 @@ class STUH_Plugin {
 			'stuh-plugins',
 			[ $this, 'render_plugins_page' ]
 		);
-		add_action( 'admin_enqueue_scripts', static function( string $hook ) use ( $plugins_hook ): void {
-			if ( $plugins_hook === $hook ) {
+		add_action( 'admin_enqueue_scripts', function( string $hook ) use ( $plugins_hook ): void {
+			if ( $plugins_hook === $hook || ( $this->clients_page_hook === $hook && ! empty( $_GET['client_id'] ) && 'packages' === self::client_detail_tab() ) ) {
 				$script = 'assets/js/plugin-management.js';
 				wp_enqueue_script( 'stuh-plugin-management', plugins_url( $script, __FILE__ ), [], (string) filemtime( __DIR__ . '/' . $script ), true );
 				wp_localize_script( 'stuh-plugin-management', 'stuhPluginManagement', [
@@ -2932,6 +2932,11 @@ class STUH_Plugin {
 					'failed'    => __( 'The host did not return a readable verification response. No action was retried.', 'stuh' ),
 					'verifying' => __( 'Checking live plugin status…', 'stuh' ),
 					'done'      => __( 'Finished. Results are shown for each site below.', 'stuh' ),
+					'deactivate' => __( 'Deactivate', 'stuh' ),
+					'remove'     => __( 'Uninstall', 'stuh' ),
+					'active'     => __( 'Yes', 'stuh' ),
+					'inactive'   => __( 'No', 'stuh' ),
+					'absent'     => __( 'Not installed', 'stuh' ),
 				] );
 			}
 		} );
@@ -3619,11 +3624,20 @@ class STUH_Plugin {
 	 *
 	 * @param array<string, mixed> $packages
 	 */
-	private static function render_packages_dialog( string $dialog_id, array $packages, bool $inline = false ): void {
+	private static function render_packages_dialog( string $dialog_id, array $packages, bool $inline, array $client, array $data ): void {
+		$status = $inline ? self::client_plugin_action_status( $client, $data ) : null;
 		?>
 		<div id="<?php echo esc_attr( $dialog_id ); ?>" class="stuh-client-package-inventory"<?php echo $inline ? '' : ' style="display:none;"'; ?>>
 			<?php foreach ( [ 'themes' => __( 'Themes', 'stuh' ), 'plugins' => __( 'Plugins', 'stuh' ) ] as $type => $label ) : ?>
-				<?php $items = is_array( $packages[ $type ] ?? null ) ? array_filter( $packages[ $type ], 'is_array' ) : []; ?>
+				<?php
+				$items = is_array( $packages[ $type ] ?? null ) ? array_filter( $packages[ $type ], 'is_array' ) : [];
+				$show_actions = $inline && 'plugins' === $type;
+				?>
+				<?php if ( $show_actions && '' !== $status['blocked'] ) : ?>
+					<p><?php echo esc_html( $status['blocked'] ); ?></p>
+				<?php elseif ( $show_actions && $items ) : ?>
+					<noscript><p><?php esc_html_e( 'JavaScript is required to manage plugins remotely.', 'stuh' ); ?></p></noscript>
+				<?php endif; ?>
 				<table class="widefat striped stuh-package-table stuh-package-table--<?php echo esc_attr( $type ); ?>">
 					<caption><?php echo esc_html( $label ); ?> <span class="count">(<?php echo esc_html( count( $items ) ); ?>)</span></caption>
 					<thead>
@@ -3631,6 +3645,9 @@ class STUH_Plugin {
 							<th scope="col"><?php esc_html_e( 'Name', 'stuh' ); ?></th>
 							<th scope="col"><?php esc_html_e( 'Version', 'stuh' ); ?></th>
 							<th scope="col"><?php esc_html_e( 'Active', 'stuh' ); ?></th>
+							<?php if ( $show_actions ) : ?>
+								<th scope="col"><?php esc_html_e( 'Actions', 'stuh' ); ?></th>
+							<?php endif; ?>
 						</tr>
 					</thead>
 					<tbody>
@@ -3642,12 +3659,27 @@ class STUH_Plugin {
 								<code><?php echo esc_html( $identifier ); ?></code>
 							</td>
 							<td><?php echo esc_html( $item['version'] ?? '' ); ?></td>
-							<td><?php echo ! empty( $item['active'] ) ? esc_html__( 'Yes', 'stuh' ) : esc_html__( 'No', 'stuh' ); ?></td>
+							<td class="stuh-package-active"><?php echo ! empty( $item['active'] ) ? esc_html__( 'Yes', 'stuh' ) : esc_html__( 'No', 'stuh' ); ?></td>
+							<?php if ( $show_actions ) : ?>
+							<td>
+								<?php if ( is_string( $identifier ) && '' !== $identifier && self::is_protected_client_plugin( $identifier ) ) : ?>
+									<?php esc_html_e( 'Protected plugin', 'stuh' ); ?>
+								<?php elseif ( '' === $status['blocked'] && is_string( $identifier ) && '' !== $identifier ) : ?>
+									<?php self::plugin_management_form_start( $client ); ?>
+									<input type="hidden" name="file" value="<?php echo esc_attr( $identifier ); ?>">
+									<input type="hidden" name="operation" value="<?php echo ! empty( $item['active'] ) ? 'deactivate' : 'uninstall'; ?>">
+									<button class="button" type="submit" disabled><?php echo ! empty( $item['active'] ) ? esc_html__( 'Deactivate', 'stuh' ) : esc_html__( 'Uninstall', 'stuh' ); ?></button>
+									<?php self::plugin_management_form_end(); ?>
+								<?php else : ?>
+									&mdash;
+								<?php endif; ?>
+							</td>
+							<?php endif; ?>
 						</tr>
 					<?php endforeach; ?>
 					<?php if ( ! $items ) : ?>
 						<tr>
-							<td colspan="3"><?php esc_html_e( 'None reported.', 'stuh' ); ?></td>
+							<td colspan="<?php echo $show_actions ? '4' : '3'; ?>"><?php esc_html_e( 'None reported.', 'stuh' ); ?></td>
 						</tr>
 					<?php endif; ?>
 					</tbody>
@@ -5969,7 +6001,7 @@ class STUH_Plugin {
 									<?php echo esc_html( $value ); ?>
 								</a>
 								<?php endif; ?>
-								<?php self::render_packages_dialog( $dialog_id, $packages, $is_detail ); ?>
+								<?php self::render_packages_dialog( $dialog_id, $packages, $is_detail, $c, $data ); ?>
 								<?php
 							} else {
 								$value = self::telemetry_column_value( $column_id, $data );
@@ -6519,7 +6551,10 @@ class STUH_Plugin {
 		if ( ! self::save_telemetry( $telemetry ) ) {
 			wp_send_json_error( [ 'message' => __( 'The operation succeeded, but the updated inventory could not be saved.', 'stuh' ) ], 500 );
 		}
-		wp_send_json_success( [ 'message' => sprintf( __( 'Completed: %s', 'stuh' ), $reported_file ) ] );
+			wp_send_json_success( [
+				'message' => sprintf( __( 'Completed: %s', 'stuh' ), $reported_file ),
+				'active'  => $active_by_file[ $reported_file ] ?? null,
+			] );
 	}
 
 	private static function plugin_activation_by_file( $plugins ): ?array {
@@ -6594,15 +6629,23 @@ class STUH_Plugin {
 		if ( ! self::save_telemetry( $telemetry ) ) {
 			$message .= ' ' . __( 'The updated inventory could not be saved on the host.', 'stuh' );
 		}
-		wp_send_json_success( [ 'message' => $message ] );
+		$result = [ 'message' => $message ];
+		if ( '' !== $file ) {
+			$result['active'] = $active[ $file ] ?? null;
+		}
+		wp_send_json_success( $result );
 	}
 
-	private static function plugin_management_form_start(): void {
+	private static function plugin_management_form_start( ?array $client = null ): void {
 		?>
 		<form class="stuh-plugin-management" method="post" action="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>">
 			<?php wp_nonce_field( 'stuh_manage_client_plugin', '_ajax_nonce', false ); ?>
 			<input type="hidden" name="action" value="stuh_manage_client_plugin">
-			<noscript><p><?php esc_html_e( 'JavaScript is required to manage plugins remotely.', 'stuh' ); ?></p></noscript>
+			<?php if ( null === $client ) : ?>
+				<noscript><p><?php esc_html_e( 'JavaScript is required to manage plugins remotely.', 'stuh' ); ?></p></noscript>
+			<?php else : ?>
+				<input type="hidden" name="client_id" value="<?php echo esc_attr( $client['id'] ); ?>" data-site="<?php echo esc_attr( self::client_url_label( (string) ( $client['site_url'] ?? '' ) ) ?: $client['id'] ); ?>">
+			<?php endif; ?>
 		<?php
 	}
 

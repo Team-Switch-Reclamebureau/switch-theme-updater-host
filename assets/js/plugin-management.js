@@ -19,6 +19,9 @@ document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 	const endpoint = form.getAttribute('action');
 	const buttons = form.querySelectorAll('button[type="submit"]');
 	const sites = Array.from(form.querySelectorAll('[name="client_ids[]"]:enabled'));
+	const client = form.elements.namedItem('client_id');
+	const operation = client && form.elements.namedItem('operation');
+	const rowAction = client && form.querySelector('button[type="submit"]:not([value="verify"])');
 	const progress = form.querySelector('.stuh-plugin-progress');
 	const results = form.querySelector('.stuh-plugin-results');
 	const selectAll = form.querySelector('.stuh-select-all');
@@ -28,7 +31,7 @@ document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 	const strings = stuhPluginManagement;
 	let busy = false;
 
-	buttons.forEach(button => { button.disabled = !sites.length; });
+	buttons.forEach(button => { button.disabled = !client && !sites.length; });
 	if (selectAll) {
 		selectAll.disabled = !sites.length;
 		selectAll.addEventListener('change', function () {
@@ -59,7 +62,7 @@ document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 		if (busy || !form.reportValidity()) {
 			return;
 		}
-		const selected = sites.filter(site => site.checked);
+		const selected = client ? [client] : sites.filter(site => site.checked);
 		if (!selected.length) {
 			progress.textContent = strings.select;
 			return;
@@ -99,15 +102,25 @@ document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 					}
 				};
 				const action = verifyOnly ? null : await request(false);
+				let observed = action;
 				if (!action || action.verify) {
 					result.textContent = `${site.dataset.site}: ${strings.verifying}`;
 					const checked = await request(true);
+					observed = checked;
 					result.textContent = `${site.dataset.site}: ${checked?.message || strings.failed}`;
 					if (action?.message) {
 						result.textContent += ` (${action.message})`;
 					}
 				} else {
 					result.textContent = `${site.dataset.site}: ${action.message}`;
+				}
+				if (rowAction && observed && Object.hasOwn(observed, 'active')) {
+					const active = observed.active;
+					rowAction.hidden = active === null;
+					operation.value = active === true ? 'deactivate' : 'uninstall';
+					rowAction.textContent = active === true ? strings.deactivate : strings.remove;
+					form.closest('tr').querySelector('.stuh-package-active').textContent =
+						active === null ? strings.absent : (active ? strings.active : strings.inactive);
 				}
 			}
 			progress.textContent = strings.done;
