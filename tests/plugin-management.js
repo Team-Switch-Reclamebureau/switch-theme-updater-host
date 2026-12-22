@@ -29,7 +29,7 @@ test('posts the action and read-back to admin-ajax despite the named action cont
 		addEventListener: (_, handler) => { submit = handler; }
 	};
 	vm.runInNewContext(source, {
-		document: { querySelectorAll: () => [form], createElement: () => ({}) },
+		document: { querySelectorAll: selector => selector === '.stuh-plugin-management' ? [form] : [], createElement: () => ({}) },
 		stuhPluginManagement: { done: 'Finished' },
 		URLSearchParams,
 		FormData: class {
@@ -45,6 +45,27 @@ test('posts the action and read-back to admin-ajax despite the named action cont
 			}
 			return { json: async () => ({ data: { message: 'Live status: inactive' } }) };
 		}
+	});
+
+	test('tries alternate WordPress.org icons and retains the placeholder until an image loads', () => {
+		const handlers = {};
+		const placeholder = { hidden: false };
+		const image = {
+			dataset: { stuhWpPluginIcon: 'example-plugin' },
+			previousElementSibling: placeholder,
+			hidden: true,
+			addEventListener: (event, handler) => { handlers[event] = handler; }
+		};
+		vm.runInNewContext(source, {
+			document: { querySelectorAll: selector => selector === '[data-stuh-wp-plugin-icon]' ? [image] : [] }
+		});
+		assert.equal(image.src, 'https://ps.w.org/example-plugin/assets/icon-128x128.png');
+		handlers.error();
+		assert.equal(image.src, 'https://ps.w.org/example-plugin/assets/icon-128x128.jpg');
+		assert.equal(placeholder.hidden, false);
+		handlers.load();
+		assert.equal(placeholder.hidden, true);
+		assert.equal(image.hidden, false);
 	});
 
 	await submit({ preventDefault() {} });

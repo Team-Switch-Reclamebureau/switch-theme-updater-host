@@ -741,3 +741,28 @@
 		grid-template-columns: minmax(90px, 35%) minmax(0, 1fr);
 	}
 }
+.stuh-inventory-plugin-icon {
+	position: relative;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 24px;
+	height: 24px;
+	margin-inline-end: 8px;
+	vertical-align: middle;
+}
+
+.stuh-inventory-plugin-icon img {
+	object-fit: contain;
+	border-radius: 4px;
+}
+
+.stuh-inventory-plugin-icon [hidden] {
+	display: none;
+}
+
+.stuh-inventory-plugin-icon img[hidden] {
+	display: block;
+	position: absolute;
+	visibility: hidden;
+}

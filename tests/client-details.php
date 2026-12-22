@@ -526,7 +526,7 @@ expect_view( 1 === $sorted->query( '//tbody/tr[1]/th//a[contains(@href,"stuh_plu
 $link = $xpath->query( '//tbody/tr[1]//a' )->item( 0 );
 parse_str( parse_url( $link->getAttribute( 'href' ), PHP_URL_QUERY ), $query );
 $xpath = view_xpath( $render_plugins( $query ) );
-expect_view( 1 === $xpath->query( '//h1[text()="Shared & Co"]' )->length && 2 === $xpath->query( '//tbody/tr' )->length, 'Plugin link opens only sites with that plugin installed' );
+expect_view( 1 === $xpath->query( '//h1/span[text()="Shared & Co"]' )->length && 2 === $xpath->query( '//tbody/tr' )->length, 'Plugin link opens only sites with that plugin installed' );
 expect_view( 1 === $xpath->query( '//tbody/tr[th/a[contains(@href,"client_id=site-1") and contains(@href,"client_tab=packages")] and td[text()="1.2"] and td[text()="Activated"]]' )->length, 'Installed sites link to their package inventory and show reported version and activation' );
 expect_view( 1 === $xpath->query( '//tbody/tr[th/a[contains(@href,"client_id=site-2")] and td[text()="2.0"] and td[text()="Deactivated"]]' )->length, 'Includes deactivated plugins on disabled client sites' );
 expect_view( 1 === $xpath->query( '//form//input[@name="client_ids[]" and @value="site-1"]' )->length && 0 === $xpath->query( '//form//input[@name="client_ids[]" and @value="site-2"]' )->length, 'Only eligible clients can be selected for bulk actions' );
@@ -627,6 +627,17 @@ foreach ( [ 'asc' => $policy_order, 'desc' => array_reverse( $policy_order ) ] a
 	expect_view( $expected === $actual, 'Policy sorting follows the policy priority in both directions' );
 }
 $GLOBALS['options'][ STUH_OPTION_PLUGIN_POLICIES ] = $saved_policies;
+$original_inventory = $GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data']['packages']['plugins'];
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data']['packages']['plugins'] = [
+	[ 'file' => 'switch-media-library/switch-media-library.php', 'name' => 'Media Library' ],
+	[ 'file' => 'akismet/akismet.php', 'name' => 'Akismet', 'source' => [ 'type' => 'wordpress-org', 'slug' => 'akismet' ] ],
+	[ 'file' => 'other.php', 'name' => 'Other' ],
+];
+$icons = view_xpath( $render_plugins() );
+expect_view( 1 === $icons->query( '//img[contains(@src,"img/icon/media-library.png") and @alt=""]' )->length, 'Managed plugins use their bundled catalogue icon' );
+expect_view( 1 === $icons->query( '//img[@data-stuh-wp-plugin-icon="akismet" and @alt=""]' )->length, 'WordPress.org plugins use their reported slug for icon discovery' );
+expect_view( 1 === $icons->query( '//th[strong/a[text()="Other"] and .//span[contains(@class,"dashicons-admin-plugins")] and not(.//img)]' )->length, 'Plugins without known artwork use a generic icon' );
+$GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-1']['data']['packages']['plugins'] = $original_inventory;
 expect_view( $before === STUH_Plugin::get_telemetry() && $requests === count( $GLOBALS['plugin_requests'] ), 'Saving a policy changes no installations or telemetry' );
 foreach ( [
 	[ [ '_wpnonce' => 'invalid' ], 'Invalid nonce' ],

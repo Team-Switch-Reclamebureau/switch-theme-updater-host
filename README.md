@@ -68,6 +68,8 @@ Run the standalone view regression checks with `php tests/client-details.php`.
 Administrators can open **Updater Host → Plugins** to see all plugins in the
 latest reported client inventories, sorted by how many sites have them installed
 by default. Click any column heading to sort by it and click again to reverse the order.
+The inventory uses bundled catalogue artwork first, WordPress.org directory
+icons for reported WordPress.org plugins, and a generic icon otherwise.
 Click a plugin to see its file path, the sites where it is installed, its version
 and activation status on each site, and links to the sites' **Plugins & Themes** tabs.
 **Not Installed** only counts sites that reported a plugin inventory; sites

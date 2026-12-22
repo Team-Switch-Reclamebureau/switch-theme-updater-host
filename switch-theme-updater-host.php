@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.10.2
+ * Version: 0.10.3
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -2957,7 +2957,7 @@ class STUH_Plugin {
 	 * Load shared client/report styles on the Client Sites, Analytics and FMP screens.
 	 */
 	public function enqueue_clients_styles( string $hook ): void {
-		if ( $hook !== $this->clients_page_hook && get_plugin_page_hookname( 'stuh-analytics', 'stuh' ) !== $hook && get_plugin_page_hookname( 'stuh-fmp', 'stuh' ) !== $hook && ! in_array( $hook, [ 'toplevel_page_stuh-fmp', 'toplevel_page_stuh-analytics' ], true ) ) {
+		if ( $hook !== $this->clients_page_hook && get_plugin_page_hookname( 'stuh-analytics', 'stuh' ) !== $hook && get_plugin_page_hookname( 'stuh-fmp', 'stuh' ) !== $hook && get_plugin_page_hookname( 'stuh-plugins', 'stuh' ) !== $hook && ! in_array( $hook, [ 'toplevel_page_stuh-fmp', 'toplevel_page_stuh-analytics' ], true ) ) {
 			return;
 		}
 
@@ -6675,6 +6675,21 @@ class STUH_Plugin {
 		<?php
 	}
 
+	private static function render_inventory_plugin_icon( string $icon, string $slug ): void {
+		?>
+		<span class="stuh-inventory-plugin-icon" aria-hidden="true">
+			<?php if ( '' !== $icon ) : ?>
+				<img src="<?php echo esc_url( $icon ); ?>" alt="" width="24" height="24" loading="lazy">
+			<?php else : ?>
+				<span class="dashicons dashicons-admin-plugins"></span>
+				<?php if ( '' !== $slug ) : ?>
+					<img data-stuh-wp-plugin-icon="<?php echo esc_attr( $slug ); ?>" alt="" width="24" height="24" loading="lazy" referrerpolicy="no-referrer" hidden>
+				<?php endif; ?>
+			<?php endif; ?>
+		</span>
+		<?php
+	}
+
 	public function render_plugins_page(): void {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_die( esc_html__( 'Insufficient permissions', 'stuh' ) );
@@ -6689,6 +6704,16 @@ class STUH_Plugin {
 		if ( isset( $_GET['stuh_install'] ) ) {
 			$this->render_plugin_install_page( $clients, $telemetry, $inventory_url );
 			return;
+		}
+
+		$catalogue = $this->rest_plugin_catalogue();
+		$icons     = [];
+		if ( ! is_wp_error( $catalogue ) ) {
+			foreach ( $catalogue->get_data()['items'] as $entry ) {
+				if ( is_string( $entry['main_file'] ?? null ) && ! empty( $entry['icon'] ) ) {
+					$icons[ $entry['main_file'] ] = $entry['icon'];
+				}
+			}
 		}
 
 		$policies       = (array) get_option( STUH_OPTION_PLUGIN_POLICIES, [] );
@@ -6717,6 +6742,10 @@ class STUH_Plugin {
 				if ( is_string( $name ) && '' !== $name ) {
 					$plugins[ $file ]['name'] ??= $name;
 				}
+				$slug = $item['source']['slug'] ?? null;
+				if ( 'wordpress-org' === ( $item['source']['type'] ?? null ) && is_string( $slug ) && preg_match( '/\A[a-z0-9][a-z0-9-]*\z/', $slug ) ) {
+					$plugins[ $file ]['wp_slug'] ??= $slug;
+				}
 				$plugins[ $file ]['sites'][ $id ] = [
 					'label'   => self::client_url_label( (string) ( $client['site_url'] ?? '' ) ),
 					'active'  => ! empty( $item['active'] ),
@@ -6736,7 +6765,7 @@ class STUH_Plugin {
 			$can_manage = ! $protected && in_array( '', array_column( array_column( $plugin['sites'], 'actions' ), 'blocked' ), true );
 			?>
 			<div class="wrap">
-				<h1><?php echo esc_html( $plugin['name'] ?? $plugin_file ); ?></h1>
+				<h1><?php self::render_inventory_plugin_icon( $icons[ $plugin_file ] ?? '', $plugin['wp_slug'] ?? '' ); ?><span><?php echo esc_html( $plugin['name'] ?? $plugin_file ); ?></span></h1>
 				<p><code><?php echo esc_html( $plugin_file ); ?></code></p>
 				<p><a href="<?php echo esc_url( $inventory_url ); ?>"><?php esc_html_e( 'Back to Plugins', 'stuh' ); ?></a></p>
 				<?php if ( $policy_saved ) : ?>
@@ -6838,6 +6867,7 @@ class STUH_Plugin {
 				'deactivated'   => $installed - $activated,
 				'not_installed' => $reports - $installed,
 				'policy'        => $policy_for( $file ),
+				'wp_slug'       => $plugin['wp_slug'] ?? '',
 			];
 		}
 		uasort( $plugins, static function( array $a, array $b ) use ( $orderby, $order, $policy_rank ): int {
@@ -6890,6 +6920,7 @@ class STUH_Plugin {
 					<?php foreach ( $plugins as $file => $plugin ) : ?>
 					<tr>
 						<th scope="row">
+							<?php self::render_inventory_plugin_icon( $icons[ $file ] ?? '', $plugin['wp_slug'] ); ?>
 							<strong><a href="<?php echo esc_url( self::plugin_details_url( (string) $file ) ); ?>"><?php echo esc_html( $plugin['name'] ); ?></a></strong>
 						</th>
 						<?php foreach ( [ 'installed', 'activated', 'deactivated', 'not_installed' ] as $column ) : ?>

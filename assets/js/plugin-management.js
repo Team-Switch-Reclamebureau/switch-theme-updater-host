@@ -1,3 +1,20 @@
+document.querySelectorAll('[data-stuh-wp-plugin-icon]').forEach(function (image) {
+	const base = `https://ps.w.org/${encodeURIComponent(image.dataset.stuhWpPluginIcon)}/assets/`;
+	const files = ['icon-128x128.png', 'icon-128x128.jpg', 'icon.svg', 'icon-256x256.png', 'icon-256x256.jpg'];
+	const loadNext = function () {
+		const file = files.shift();
+		if (file) {
+			image.src = base + file;
+		}
+	};
+	image.addEventListener('load', function () {
+		image.hidden = false;
+		image.previousElementSibling.hidden = true;
+	}, { once: true });
+	image.addEventListener('error', loadNext);
+	loadNext();
+});
+
 document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 	const endpoint = form.getAttribute('action');
 	const buttons = form.querySelectorAll('button[type="submit"]');
