@@ -31,6 +31,11 @@ Every visit still attempts a fresh fetch; successful responses replace the cache
 Cached listings do not bypass host authentication for downloads or updates.
 Run catalogue/API regression checks with `php tests/batch-versions.php`.
 
+On **Updater Host → Settings**, enable **Unverified Connection Emails** to email
+the WordPress administrator when an unverified connection is first recorded for
+a new IP address. This notification is disabled by default; recorded connections
+are still available in the host dashboard.
+
 ## Website details
 
 Click a website's title or domain in **Updater Host → Client Sites** to open its

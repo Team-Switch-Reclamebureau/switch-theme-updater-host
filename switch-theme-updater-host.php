@@ -484,7 +484,7 @@ class STUH_Plugin {
 
 	public static function get_settings(): array {
 		$opt = get_option( STUH_OPTION_SETTINGS, [] );
-		return wp_parse_args( $opt, [ 'token' => '', 'allow_unverified' => false ] );
+		return wp_parse_args( $opt, [ 'token' => '', 'allow_unverified' => false, 'email_unverified' => false ] );
 	}
 
 	public static function get_clients(): array {
@@ -1080,26 +1080,27 @@ class STUH_Plugin {
 			];
 			self::save_unverified( $records );
 
-			// Notify on first sighting of this IP.
-			$display    = $site_url ?: $ip;
-			$admin_url  = admin_url( 'admin.php?page=stuh' );
-			wp_mail(
-				get_option( 'admin_email' ),
-				sprintf( '[teamswitch.dev] New unverified access attempt from %s', $display ),
-				sprintf(
-					"A new unverified access attempt was recorded.\n\n" .
-					"IP address : %s\n" .
-					"Site URL   : %s\n" .
-					"Endpoint   : %s\n" .
-					"Reason     : %s\n\n" .
-					"Review and allow or dismiss in wp-admin:\n%s",
-					$ip,
-					$site_url ?: '(unknown)',
-					$endpoint,
-					$reason,
-					$admin_url
-				)
-			);
+			if ( ! empty( self::get_settings()['email_unverified'] ) ) {
+				$display   = $site_url ?: $ip;
+				$admin_url = admin_url( 'admin.php?page=stuh' );
+				wp_mail(
+					get_option( 'admin_email' ),
+					sprintf( '[teamswitch.dev] New unverified access attempt from %s', $display ),
+					sprintf(
+						"A new unverified access attempt was recorded.\n\n" .
+						"IP address : %s\n" .
+						"Site URL   : %s\n" .
+						"Endpoint   : %s\n" .
+						"Reason     : %s\n\n" .
+						"Review and allow or dismiss in wp-admin:\n%s",
+						$ip,
+						$site_url ?: '(unknown)',
+						$endpoint,
+						$reason,
+						$admin_url
+					)
+				);
+			}
 		}
 	}
 
@@ -4193,9 +4194,11 @@ class STUH_Plugin {
 			case 'save_settings':
 				$token            = sanitize_text_field( $_POST['token'] ?? '' );
 				$allow_unverified = ! empty( $_POST['allow_unverified'] );
+				$email_unverified = ! empty( $_POST['email_unverified'] );
 				update_option( STUH_OPTION_SETTINGS, [
 					'token'            => $token,
 					'allow_unverified' => $allow_unverified,
+					'email_unverified' => $email_unverified,
 				] );
 				wp_safe_redirect( add_query_arg( 'stuh_saved', '1', admin_url( 'admin.php?page=stuh-settings' ) ) );
 				exit;
@@ -6513,6 +6516,21 @@ class STUH_Plugin {
 							</label>
 							<p class="description">
 								<?php esc_html_e( 'When enabled, any site can access the update endpoints without authentication. Unverified requests are still logged. Use with caution.', 'stuh' ); ?>
+							</p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row">
+							<?php esc_html_e( 'Unverified Connection Emails', 'stuh' ); ?>
+						</th>
+						<td>
+							<label>
+								<input type="checkbox" name="email_unverified" value="1"
+									<?php checked( $s['email_unverified'] ?? false ); ?>>
+								<?php esc_html_e( 'Email the administrator when a new unverified connection is recorded', 'stuh' ); ?>
+							</label>
+							<p class="description">
+								<?php esc_html_e( 'Sends one email when an IP address is first seen. Disabled by default.', 'stuh' ); ?>
 							</p>
 						</td>
 					</tr>
