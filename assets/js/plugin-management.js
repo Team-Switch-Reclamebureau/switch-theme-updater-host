@@ -1,4 +1,5 @@
 document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
+	const endpoint = form.getAttribute('action');
 	const buttons = form.querySelectorAll('button[type="submit"]');
 	const sites = Array.from(form.querySelectorAll('[name="client_ids[]"]:enabled'));
 	const progress = form.querySelector('.stuh-plugin-progress');
@@ -72,7 +73,7 @@ document.querySelectorAll('.stuh-plugin-management').forEach(function (form) {
 						body.set('verify', '1');
 					}
 					try {
-						const response = await fetch(form.action, { method: 'POST', body, credentials: 'same-origin' });
+						const response = await fetch(endpoint, { method: 'POST', body, credentials: 'same-origin' });
 						const data = await response.json();
 						return typeof data?.data?.message === 'string' ? data.data : null;
 					} catch {
