@@ -74,8 +74,10 @@ The inventory uses bundled catalogue artwork first, WordPress.org directory
 icons for reported WordPress.org plugins, and a generic icon otherwise.
 Click a plugin to see its file path, the sites where it is installed, its version
 and activation status on each site, and links to the sites' **Plugins & Themes** tabs.
-**Not Installed** only counts sites that reported a plugin inventory; sites
-without one are shown as missing from the reporting coverage above the table.
+Disabled clients are excluded from plugin inventory counts, per-plugin site
+lists, and install selections. **Not Installed** only counts enabled sites
+that reported a plugin inventory; sites without one are shown as missing
+from the reporting coverage above the table.
 For plugins available from a released host catalogue entry or WordPress.org,
 click the **Not Installed** count to open a prefilled install screen for the
 reporting sites missing that plugin. Select the compatible sites to install on.

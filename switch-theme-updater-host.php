@@ -3,7 +3,7 @@
  * Plugin Name: Team Switch - Theme Updater Host
  * Plugin URI: https://github.com/Team-Switch-Reclamebureau/switch-theme-updater-host
  * Description: Central update proxy that authenticates client sites and relays GitHub releases without sharing the GitHub token. Manage all client sites from one place and remotely revoke access.
- * Version: 0.10.5
+ * Version: 0.10.6
  * Author: Team Switch
  * Author URI: https://teamswitch.nl
  * GitHub Repo: Team-Switch-Reclamebureau/switch-theme-updater-host
@@ -6404,6 +6404,9 @@ class STUH_Plugin {
 		if ( ! $has_policy || 'needs_review' === $state ) {
 			$telemetry = self::get_telemetry();
 			foreach ( $clients as $client ) {
+				if ( ! ( $client['enabled'] ?? true ) ) {
+					continue;
+				}
 				$items = $telemetry[ $client['id'] ]['data']['packages']['plugins'] ?? null;
 				if ( is_array( $items ) && in_array( $file, array_column( $items, 'file' ), true ) ) {
 					$reported = true;
@@ -6436,7 +6439,7 @@ class STUH_Plugin {
 		$version = $data['runtime']['updater'] ?? '';
 		$version = is_string( $version ) && preg_match( '/\A\d+\.\d+(?:\.\d+)*(?:[-+][a-z0-9.-]+)?\z/i', $version ) ? $version : '';
 		$blocked = match ( true ) {
-			empty( $client['enabled'] ) => __( 'Client disabled', 'stuh' ),
+			! ( $client['enabled'] ?? true ) => __( 'Client disabled', 'stuh' ),
 			empty( $client['api_key'] ) => __( 'Client API key missing', 'stuh' ),
 			'https' !== wp_parse_url( (string) ( $client['site_url'] ?? '' ), PHP_URL_SCHEME ) => __( 'HTTPS required', 'stuh' ),
 			! empty( $data['site']['multisite'] ) => __( 'Multisite not supported', 'stuh' ),
@@ -6748,7 +6751,7 @@ class STUH_Plugin {
 			wp_die( esc_html__( 'Insufficient permissions', 'stuh' ) );
 		}
 
-		$clients       = self::get_clients();
+		$clients       = array_filter( self::get_clients(), static fn( array $client ): bool => (bool) ( $client['enabled'] ?? true ) );
 		$telemetry     = self::get_telemetry();
 		$plugins       = [];
 		$reports       = 0;
@@ -6969,8 +6972,8 @@ class STUH_Plugin {
 				<div class="notice notice-success is-dismissible"><p><?php esc_html_e( 'Plugin policy saved.', 'stuh' ); ?></p></div>
 			<?php endif; ?>
 			<p><?php echo esc_html( sprintf(
-				/* translators: %1$s: number of sites that reported a plugin inventory, %2$s: total number of registered sites. */
-				__( 'Plugin inventories reported by %1$s of %2$s client sites. Not Installed only counts sites that reported an inventory.', 'stuh' ),
+				/* translators: %1$s: number of enabled sites that reported a plugin inventory, %2$s: total number of enabled sites. */
+				__( 'Plugin inventories reported by %1$s of %2$s enabled client sites. Not Installed only counts sites that reported an inventory.', 'stuh' ),
 				number_format_i18n( $reports ),
 				number_format_i18n( count( $clients ) )
 			) ); ?></p>

@@ -519,13 +519,27 @@ $GLOBALS['options'][ STUH_OPTION_TELEMETRY ] = [
 	] ] ] ],
 	'site-2' => [ 'data' => [ 'packages' => [ 'plugins' => [
 		array_replace( $shared, [ 'version' => '2.0', 'active' => false ] ),
+		[ 'file' => 'disabled-only.php', 'name' => 'Disabled only' ],
 	] ] ] ],
 	'site-3' => [ 'data' => [ 'packages' => [ 'plugins' => [] ] ] ],
 	'removed' => [ 'data' => [ 'packages' => [ 'plugins' => [ [ 'file' => 'removed.php' ] ] ] ] ],
 ];
+$disabled_inventory = $render_plugins();
+$disabled_xpath = view_xpath( $disabled_inventory );
+$disabled_counts = [];
+foreach ( $disabled_xpath->query( '//tr[th//a[contains(@href,"stuh_plugin=shared%2Fshared.php")]]/td' ) as $cell ) {
+	$disabled_counts[] = $cell->textContent;
+}
+expect_view( str_contains( $disabled_inventory, '2 of 3 enabled client sites' ) && [ '1', '1', '0', '1', 'Needs Review' ] === $disabled_counts && ! str_contains( $disabled_inventory, 'Disabled only' ), 'Disabled clients affect neither inventory counts nor which unclassified plugins appear' );
+$disabled_xpath = view_xpath( $render_plugins( [ 'stuh_plugin' => $shared['file'] ] ) );
+expect_view( 1 === $disabled_xpath->query( '//tbody/tr' )->length && 0 === $disabled_xpath->query( '//tbody//a[contains(@href,"client_id=site-2")]' )->length, 'Plugin details omit disabled sites' );
+$disabled_xpath = view_xpath( $render_plugins( [ 'stuh_install' => '1' ] ) );
+expect_view( 0 === $disabled_xpath->query( '//input[@name="client_ids[]" and @value="site-2"]' )->length, 'The install selection omits disabled sites entirely' );
+array_pop( $GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-2']['data']['packages']['plugins'] );
+$GLOBALS['options'][ STUH_OPTION_CLIENTS ][1]['enabled'] = true;
 $inventory = $render_plugins();
 $xpath     = view_xpath( $inventory );
-expect_view( str_contains( $inventory, '3 of 4 client sites' ) && 2 === $xpath->query( '//tbody/tr' )->length, 'Inventory excludes removed clients and distinguishes plugins with the same name by plugin file' );
+expect_view( str_contains( $inventory, '3 of 4 enabled client sites' ) && 2 === $xpath->query( '//tbody/tr' )->length, 'Inventory excludes removed clients and distinguishes plugins with the same name by plugin file' );
 expect_view( 0 === $xpath->query( '//tbody/tr/th/code' )->length && 'Shared & Co' === trim( $xpath->query( '//tbody/tr[1]/th' )->item( 0 )->textContent ), 'Plugin inventory shows the plugin name without the file path' );
 $counts = [];
 foreach ( $xpath->query( '//tbody/tr[1]/td' ) as $cell ) {
@@ -544,9 +558,8 @@ parse_str( parse_url( $link->getAttribute( 'href' ), PHP_URL_QUERY ), $query );
 $xpath = view_xpath( $render_plugins( $query ) );
 expect_view( 1 === $xpath->query( '//h1/span[text()="Shared & Co"]' )->length && 2 === $xpath->query( '//tbody/tr' )->length, 'Plugin link opens only sites with that plugin installed' );
 expect_view( 1 === $xpath->query( '//tbody/tr[th/a[contains(@href,"client_id=site-1") and contains(@href,"client_tab=packages")] and td[text()="1.2"] and td[text()="Activated"]]' )->length, 'Installed sites link to their package inventory and show reported version and activation' );
-expect_view( 1 === $xpath->query( '//tbody/tr[th/a[contains(@href,"client_id=site-2")] and td[text()="2.0"] and td[text()="Deactivated"]]' )->length, 'Includes deactivated plugins on disabled client sites' );
+expect_view( 1 === $xpath->query( '//tbody/tr[th/a[contains(@href,"client_id=site-2")] and td[text()="2.0"] and td[text()="Deactivated"]]' )->length, 'Re-enabling a client restores its reported plugin installation' );
 expect_view( 1 === $xpath->query( '//form//input[@name="client_ids[]" and @value="site-1"]' )->length && 0 === $xpath->query( '//form//input[@name="client_ids[]" and @value="site-2"]' )->length, 'Only eligible clients can be selected for bulk actions' );
-$GLOBALS['options'][ STUH_OPTION_CLIENTS ][1]['enabled'] = true;
 $GLOBALS['options'][ STUH_OPTION_CLIENTS ][1]['api_key'] = 'another-test-key';
 $GLOBALS['options'][ STUH_OPTION_TELEMETRY ]['site-2']['data']['runtime']['updater'] = '2.11.9';
 $xpath = view_xpath( $render_plugins( $query ) );
